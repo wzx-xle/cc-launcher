@@ -757,6 +757,40 @@ tbody tr:last-child td { border-bottom: 0; }
   display: flex;
   flex-direction: column;
   min-height: calc(100vh - 122.5px);
+  /* 块与块之间的垂直间距**一律 16px**（与 .filters→.kpis、.card 之间同一档）。
+   *
+   * 之前各处间距是**几个 margin 相加**凑出来的：标题→工具栏 = page-head 22 +
+   * toolbar 10 = 32；表格→汇总条 = card 16 + sel-bar 12 = 28。**相加的数改一处
+   * 就变另一处**，观感也统一不了 —— 而且工具栏的下边距**漏了**（0），刷新按钮
+   * 直接压在表头上。
+   *
+   * 改成 gap 之后，**每个间距只由一个地方说了算**。 */
+  row-gap: 16px;
+}
+
+/* 子块自己的 margin 会跟 gap **相加** → 一律清掉。
+ *
+ * 只清会话视图里的（`>` 直接子元素），别的视图的 .card 等 margin 不受影响。 */
+#view-sessions:not([hidden]) > * {
+  margin-top: 0;
+  margin-bottom: 0;
+}
+
+/* 标题行例外：它与工具栏之间留得开一些。
+ *
+ * 工具栏是页头区块的**下沿**，跟下面它操作的表格不是一回事 —— 操作条该**贴近**
+ * 它操作的内容（16px），而页头与操作条之间该有明显的分隔（16 + 16 = 32px）。 */
+#view-sessions:not([hidden]) > .page-head {
+  margin-bottom: 16px;
+}
+
+/* 空的状态行**不占位**。
+ *
+ * 状态行没内容时高度为 0，但它**仍然是个 flex item** → 照样白吃一个 gap，
+ * 于是「汇总条 → 回收站」的间距会随状态行有没有内容在 16 / 32 之间跳。
+ * `:empty` 让空状态行彻底不参与布局。 */
+#view-sessions:not([hidden]) > .hint:empty {
+  display: none;
 }
 
 /* 左栏项目行：条目 + 删除按钮平级（按钮不能套按钮）。 */

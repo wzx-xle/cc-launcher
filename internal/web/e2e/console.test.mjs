@@ -505,6 +505,30 @@ test('遍历所有视图的所有按钮：点下去都不许报错', async () =>
   assertNoErrors('遍历点击');
 });
 
+/* 工具栏与它下面的表格之间**必须有留白**。
+ *
+ * 之前 `.toolbar` 的 margin-bottom **漏了**（缺省 0）→ 刷新按钮直接压在表头上，
+ * 而它上方的间距有 32px —— 工具栏孤零零悬着，上下完全不对称。CSS 注释拦不住
+ * 这种漏写，断言才拦得住。
+ */
+test('会话视图：工具栏与它下面的表格之间有留白', async () => {
+  resetErrors();
+  await gotoView('sessions');
+  /* 切回「全部」—— 项目视图下工具栏结构不同（没有阈值删除那组控件）。 */
+  const sideItems = await page.$$('#sidebar .side-item');
+  await click(sideItems[0], '左栏「全部」');
+  await page.waitForTimeout(400);
+
+  const gap = await page.evaluate(() => {
+    const bar = document.querySelector('#view-sessions .toolbar');
+    const card = document.querySelector('#view-sessions .card');
+    if (!bar || !card) { return -1; }
+    return Math.round(card.getBoundingClientRect().top - bar.getBoundingClientRect().bottom);
+  });
+  assert.ok(gap >= 12, '工具栏与表格贴太近（间距 ' + gap + 'px，期望 ≥ 12px）');
+  assertNoErrors('会话视图布局');
+});
+
 /* 阈值删除的**预演 → 确认 → 删除**全链路。
  *
  * # 为什么这条用例自己造数据
