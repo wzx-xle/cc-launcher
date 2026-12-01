@@ -558,25 +558,41 @@ func TestAssets_Embedded(t *testing.T) {
 	}
 }
 
-// TestAssets_JSSyntaxValid 用 node --check 校验 app.js 语法。
+// TestAssets_JSSyntaxValid 用 node --check 校验**全部**前端 JS 的语法。
 //
-// 意义：看板完全由 JS 驱动，app.js 有语法错误时页面会**静默空白**（HTML 正常
-// 返回、JS 不执行），没有单元测试能发现这种故障——只能靠解析器。
+// 意义：看板完全由 JS 驱动，任何一个资源有语法错误时页面会**静默空白**
+// （HTML 正常返回、JS 不执行），没有单元测试能发现这种故障——只能靠解析器。
+//
+// **校验全部资源**（不是只查 app.js）：新加的 sessions.js 同样会让页面空白。
 // 环境里没有 node 时跳过（不引入 node 依赖）。
 func TestAssets_JSSyntaxValid(t *testing.T) {
 	if _, err := exec.LookPath("node"); err != nil {
 		t.Skip("环境里没有 node，跳过 JS 语法检查")
 	}
-	data, err := assetFS.ReadFile("assets/app.js")
+	entries, err := assetFS.ReadDir("assets")
 	if err != nil {
 		t.Fatal(err)
 	}
-	tmp := filepath.Join(t.TempDir(), "app.js")
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
-		t.Fatal(err)
+	checked := 0
+	for _, ent := range entries {
+		if ent.IsDir() || !strings.HasSuffix(ent.Name(), ".js") {
+			continue
+		}
+		data, err := assetFS.ReadFile("assets/" + ent.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		tmp := filepath.Join(t.TempDir(), ent.Name())
+		if err := os.WriteFile(tmp, data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		out, err := exec.Command("node", "--check", tmp).CombinedOutput()
+		if err != nil {
+			t.Fatalf("%s 语法错误: %v\n%s", ent.Name(), err, out)
+		}
+		checked++
 	}
-	out, err := exec.Command("node", "--check", tmp).CombinedOutput()
-	if err != nil {
-		t.Fatalf("app.js 语法错误: %v\n%s", err, out)
+	if checked == 0 {
+		t.Fatal("一个 JS 资源都没检查到 —— embed 列表可能坏了")
 	}
 }

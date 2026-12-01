@@ -180,7 +180,7 @@
     var seq = renderSeq; /* 期间切走了就别写当前的 state / 提示 */
     if (isJSON(state.current)) {
       var err = editor.validate();
-      if (err) { setStatus('JSON 解析失败，改动没有保存', 'err'); return; }
+      if (err) { setStatus('没保存：' + err, 'err'); return; }
     }
 
     window.CCL.api.send('PUT', '/api/claude/file/' + encodeURIComponent(state.current),

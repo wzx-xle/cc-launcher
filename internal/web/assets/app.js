@@ -1,6 +1,6 @@
 /* ccl 控制台 —— 外壳
  *
- * 三个视图（用量 / 提供商 / Claude）共用这一个外壳：
+ * 四个视图（用量 / 提供商 / Claude / 会话）共用这一个外壳：
  *   - 顶栏：主视图切换 + 主题切换
  *   - 左栏：对象列表（**随视图变**——用量页留空，主区全宽）
  *   - 右栏：详情 / 编辑区
@@ -22,7 +22,8 @@
   var VIEWS = [
     { id: 'usage', label: '用量' },
     { id: 'providers', label: '提供商' },
-    { id: 'claude', label: 'Claude' }
+    { id: 'claude', label: 'Claude' },
+    { id: 'sessions', label: '会话' }
   ];
 
   var current = null;

@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -20,6 +21,7 @@ import (
 	"cc-launcher/internal/provider"
 	"cc-launcher/internal/quota"
 	"cc-launcher/internal/state"
+	"cc-launcher/internal/trash"
 	"cc-launcher/internal/web"
 
 	_ "modernc.org/sqlite"
@@ -155,6 +157,14 @@ func runServe(args []string) error {
 	// 全部来自 daemon 已经在用的那几个目录——不新增路径、不新增进程。
 	providersDir := filepath.Join(stateBaseDir, "providers")
 	backupDir := filepath.Join(stateBaseDir, "backups")
+	// 会话视图要读 Claude Code 的会话目录（~/.claude/projects）——与 cwd 反查
+	// 用的是同一个目录（resolver 拿不到时就是空 → 会话视图不可用）。
+	projectsDir := ""
+	if resolver != nil {
+		projectsDir = resolver.ProjectsDir()
+	}
+	// 回收站：删掉的会话先进这里，可以恢复（web-session-console §3）。
+	trashDir := filepath.Join(stateBaseDir, "trash")
 	providersMgr := provider.NewManager(providersDir)
 	providersMgr.SetBackupDir(backupDir)
 	claudeSettingsPath, _ := config.DefaultSettingsPath()
@@ -167,6 +177,8 @@ func runServe(args []string) error {
 		ClaudeMemoryPath:   claudeMemoryPath,
 		BackupDir:          backupDir,
 		QuotaStore:         quota.NewStore(stateBaseDir),
+		ProjectsDir:        projectsDir,
+		TrashDir:           trashDir,
 	})
 	if err != nil {
 		// 看板不可用不该阻断 daemon（OTel 采集是主路径）。
@@ -249,6 +261,9 @@ func runServe(args []string) error {
 	// 保留期清理（telemetry-db-compaction §D6）：启动即清一次，之后每 24h 一次。
 	go retentionPruneLoop(ctx, store)
 
+	// 回收站定期清理（web-session-console §D7）：启动即清一次，之后每 24h 一次。
+	go trashPruneLoop(ctx, trashDir, projectsDir)
+
 	if err := srv.Start(ctx); err != nil && err != context.Canceled {
 		// Server 异常退出（端口阻塞等不该走到这里——前面已探）。
 		return fmt.Errorf("server 异常: %w", err)
@@ -292,6 +307,74 @@ func retentionPruneLoop(ctx context.Context, store *collector.Store) {
 		if sessions > 0 || metrics > 0 {
 			log.Printf("ccl serve: 已清理超过 %d 天的遥测数据（sessions=%d metrics=%d）",
 				retentionDays, sessions, metrics)
+		}
+	}
+	prune() // 启动即清一次
+	ticker := time.NewTicker(24 * time.Hour)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			prune()
+		}
+	}
+}
+
+// trashRetentionDays 是回收站条目的默认保留期（天）。
+//
+// 7 天：够用户反悔（"我删错了"往往过几天才发现），又不至于让回收站长期占着
+// 磁盘 —— 用户用这个功能解决的正是磁盘占用。
+const trashRetentionDays = 7
+
+// trashRetentionDaysEnv 是保留期的环境变量名。
+//
+// **用环境变量而不是 flag**：daemon 已经在跑了（`ccl serve` 是常驻进程），
+// 加 flag 意味着"改配置要重启 daemon"。环境变量同样要重启才生效，但至少
+// 不新增命令行面。
+const trashRetentionDaysEnv = "CCL_TRASH_RETENTION_DAYS"
+
+// trashRetentionDaysFromEnv 读回收站保留期（天）。
+//
+// 环境变量非法或 < 1 → 用默认值（**不报错**：daemon 不该因为一个环境变量
+// 起不来）。
+func trashRetentionDaysFromEnv() int {
+	v := strings.TrimSpace(os.Getenv(trashRetentionDaysEnv))
+	if v == "" {
+		return trashRetentionDays
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 1 {
+		return trashRetentionDays
+	}
+	return n
+}
+
+// trashPruneLoop 定期清理超过保留期的回收站条目。
+//
+// 形态沿用 retentionPruneLoop：
+//   - **启动即清一次**（不等一个周期）
+//   - 之后每 24h 清一次
+//   - **清理失败只进 serve 日志，不阻断 daemon**
+//
+// 回收站目录在这里**按需创建**（权限 0700，显式 chmod）。
+func trashPruneLoop(ctx context.Context, trashDir, projectsDir string) {
+	prune := func() {
+		t := trash.New(trashDir, projectsDir)
+		if err := t.Ensure(); err != nil {
+			log.Printf("ccl serve: 建回收站目录失败: %v", err)
+			return
+		}
+		days := trashRetentionDaysFromEnv()
+		cutoff := time.Now().Add(-time.Duration(days) * 24 * time.Hour)
+		n, err := t.Prune(cutoff)
+		if err != nil {
+			log.Printf("ccl serve: 清理过期回收站条目失败: %v", err)
+			return
+		}
+		if n > 0 {
+			log.Printf("ccl serve: 已清理超过 %d 天的回收站条目（%d 个）", days, n)
 		}
 	}
 	prune() // 启动即清一次

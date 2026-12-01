@@ -1,0 +1,479 @@
+/* ccl 控制台 —— 浏览器端到端测试（Playwright）
+ *
+ * 为什么要有这一层:
+ *
+ *   Go 侧的单测能验 API 与纯函数，但**验不到"点了按钮会不会报错"**——
+ *   那要真浏览器、真 DOM、真事件。2026-11-30 的跨设备恢复 bug 就是这么漏的:
+ *   API 层全绿，页面上一点就是一句 `invalid cross-device link`。
+ *
+ *   所以这里的核心断言不是"结果对不对"，而是:
+ *
+ *     **任何一个按钮点下去，页面都不能报错**
+ *
+ *   ——console error / 未捕获异常 / 请求失败 / 5xx，一个都不许有。
+ *
+ * 用法（不要直接跑，见 bin/verify-console-e2e.sh）:
+ *   BASE_URL=http://127.0.0.1:14318  TOKEN=xxx  node --test console.test.mjs
+ *
+ * 环境变量:
+ *   BASE_URL   控制台地址（必填）
+ *   TOKEN      访问 token（必填）
+ *   CHROMIUM   chromium 可执行文件路径（可选；默认自动找 ~/.cache/ms-playwright）
+ */
+
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { chromium } from 'playwright-core';
+import { execSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const BASE = process.env.BASE_URL || '';
+const TOKEN = process.env.TOKEN || '';
+
+/* 破坏性按钮（点下去会真删数据）——"遍历点按钮"那条测试里跳过，
+ * 它们各自有专门的用例（要断言结果，不能只是"没报错"）。 */
+const DESTRUCTIVE = /删除|清空|恢复|移到回收站/;
+
+let browser;
+let page;
+/* lastDialog 是最近一次确认框的内容（给断言用）。 */
+let lastDialog = '';
+
+/* ------------------------------------------------------------------------ */
+/* 错误收集                                                                 */
+/* ------------------------------------------------------------------------ */
+
+/* errors 收集页面上所有"不该发生"的东西。 */
+let errors = [];
+
+/* watch 把 page 的各类异常收进 errors。 */
+function watch(p) {
+  const list = [];
+  p.on('console', (m) => {
+    if (m.type() === 'error') { list.push('console error: ' + m.text()); }
+  });
+  p.on('pageerror', (e) => { list.push('未捕获异常: ' + e.message); });
+  p.on('requestfailed', (r) => {
+    const err = (r.failure() || {}).errorText || '';
+    /* 导航中断（net::ERR_ABORTED）是重定向/取消导致的，不算错误 */
+    if (err.indexOf('ERR_ABORTED') >= 0) { return; }
+    list.push('请求失败: ' + r.url() + ' ' + err);
+  });
+  p.on('response', (r) => {
+    /* 4xx 也要记 —— 前端把 4xx 变成 console error，光看 console 拿不到是哪个请求 */
+    if (r.status() >= 400) {
+      list.push('HTTP ' + r.status() + ' ' + r.request().method() + ' ' + r.url());
+    }
+  });
+  return list;
+}
+
+/* resetErrors 每个用例开始前清一次 —— 否则上一个用例的错会算到下一个头上。 */
+function resetErrors() {
+  errors.length = 0;
+}
+
+/* assertNoErrors 断言自上次调用以来没有新增错误。 */
+function assertNoErrors(label) {
+  assert.deepEqual(errors, [], label + '：页面报了错');
+}
+
+/* click 点一个元素，断言点完之后没有新增错误。 */
+async function click(locator, label) {
+  const before = errors.length;
+  await locator.click();
+  await page.waitForTimeout(250);
+  assert.equal(errors.length, before, label + '：点击后新增了错误 -> ' + errors.slice(before).join(' | '));
+}
+
+/* ------------------------------------------------------------------------ */
+/* 工具                                                                     */
+/* ------------------------------------------------------------------------ */
+
+/* gotoView 切到某个视图并等它渲染完。 */
+async function gotoView(id) {
+  await page.click('.nav-btn[data-view="' + id + '"]');
+  await page.waitForTimeout(400);
+}
+
+/* text 元素的文本。 */
+async function text(sel) {
+  return (await page.textContent(sel).catch(() => '')) || '';
+}
+
+/* count 匹配的元素个数。 */
+async function count(sel) {
+  return (await page.locator(sel).count());
+}
+
+/* ------------------------------------------------------------------------ */
+/* 生命周期                                                                 */
+/* ------------------------------------------------------------------------ */
+
+before(async () => {
+  assert.ok(BASE, '要设 BASE_URL');
+  assert.ok(TOKEN, '要设 TOKEN');
+
+  const exe = process.env.CHROMIUM || findChromium();
+  assert.ok(exe, '找不到 chromium 可执行文件（设 CHROMIUM 或装 playwright 浏览器）');
+
+  browser = await chromium.launch({
+    headless: true,
+    executablePath: exe,
+    args: ['--no-sandbox', '--disable-dev-shm-usage'],
+  });
+  page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  errors = watch(page);
+  /* confirm 一律放行（破坏性流程要真跑），同时把内容记下来给断言用。
+   * 只能有**一个** dialog handler —— 两个 handler 会抢同一个 dialog
+   * ("Cannot accept dialog which is already handled")。 */
+  page.on('dialog', (d) => { lastDialog = d.message(); d.accept().catch(() => {}); });
+});
+
+after(async () => {
+  if (browser) { await browser.close(); }
+});
+
+/* findChromium 在 playwright 的浏览器缓存里找一个 chromium。 */
+function findChromium() {
+  const root = path.join(os.homedir(), '.cache', 'ms-playwright');
+  if (!fs.existsSync(root)) { return ''; }
+  const dirs = fs.readdirSync(root)
+    .filter((d) => d.indexOf('chromium-') === 0)
+    .sort()
+    .reverse();
+  for (const d of dirs) {
+    for (const rel of ['chrome-linux64/chrome', 'chrome-linux/chrome', 'chrome-mac/Chromium.app/Contents/MacOS/Chromium']) {
+      const p = path.join(root, d, rel);
+      if (fs.existsSync(p)) { return p; }
+    }
+  }
+  return '';
+}
+
+/* ------------------------------------------------------------------------ */
+/* 用例                                                                     */
+/* ------------------------------------------------------------------------ */
+
+test('页面加载：四个视图都在，没有任何报错', async () => {
+  resetErrors();
+  const resp = await page.goto(BASE + '/ui?token=' + TOKEN, { waitUntil: 'networkidle' });
+  assert.equal(resp.status(), 200);
+  const navs = await page.$$eval('.nav-btn', (ns) => ns.map((n) => n.dataset.view));
+  assert.deepEqual(navs, ['usage', 'providers', 'claude', 'sessions']);
+  assertNoErrors('加载');
+});
+
+test('用量视图：所有按钮点一遍都不报错', async () => {
+  resetErrors();
+  await gotoView('usage');
+  const btns = await page.$$('#view-usage button');
+  assert.ok(btns.length > 0, '用量视图一个按钮都没有');
+  for (let i = 0; i < btns.length; i++) {
+    const btns2 = await page.$$('#view-usage button');
+    if (i >= btns2.length) { break; }
+    const label = (await btns2[i].textContent()) || ('#' + i);
+    await click(btns2[i], '用量视图按钮「' + label.trim() + '」');
+  }
+  /* 筛选与开关 */
+  await page.fill('#f-project', 'cc-launcher');
+  await page.waitForTimeout(150);
+  await page.fill('#f-project', '');
+  await page.waitForTimeout(150);
+  assertNoErrors('用量视图筛选');
+});
+
+test('提供商视图：所有按钮点一遍都不报错', async () => {
+  resetErrors();
+  await gotoView('providers');
+  const btns = await page.$$('#view-providers button');
+  for (let i = 0; i < btns.length; i++) {
+    const btns2 = await page.$$('#view-providers button');
+    if (i >= btns2.length) { break; }
+    const label = (await btns2[i].textContent()) || ('#' + i);
+    if (DESTRUCTIVE.test(label)) { continue; }
+    if (!(await btns2[i].isEnabled())) { continue; }
+    await click(btns2[i], '提供商视图按钮「' + label.trim() + '」');
+  }
+  assertNoErrors('提供商视图');
+});
+
+test('Claude 视图：所有按钮点一遍都不报错', async () => {
+  resetErrors();
+  await gotoView('claude');
+  const btns = await page.$$('#view-claude button');
+  for (let i = 0; i < btns.length; i++) {
+    const btns2 = await page.$$('#view-claude button');
+    if (i >= btns2.length) { break; }
+    const label = (await btns2[i].textContent()) || ('#' + i);
+    if (DESTRUCTIVE.test(label)) { continue; }
+    if (!(await btns2[i].isEnabled())) { continue; }
+    await click(btns2[i], 'Claude 视图按钮「' + label.trim() + '」');
+  }
+  assertNoErrors('Claude 视图');
+});
+
+test('会话视图：刷新、排序、筛选都不报错', async () => {
+  resetErrors();
+  await gotoView('sessions');
+  await click(page.locator('#view-sessions .toolbar button', { hasText: '刷新' }), '刷新');
+
+  /* 每个表头排序按钮都点一遍。
+   *
+   * **必须用 locator 而不是 elementHandle**：点一下表格就重渲染了，
+   * 旧的 elementHandle 会脱离 DOM（"Element is not attached to the DOM"）。
+   * locator 每次动作时重新解析 ✓ */
+  const sortCount = await count('#view-sessions thead .sort-btn');
+  assert.ok(sortCount >= 3, '可排序的列少于 3 个');
+  for (let i = 0; i < sortCount; i++) {
+    await click(page.locator('#view-sessions thead .sort-btn').nth(i), '排序按钮');
+  }
+
+  /* 左栏项目筛选：点一个项目 → 标题行要跟着变 → 再点回「全部」 */
+  const items = await page.$$('#sidebar .side-item');
+  assert.ok(items.length >= 2, '左栏项目少于 2 个');
+  const allRows = await count('#view-sessions tbody tr');
+  await click(items[1], '左栏项目');
+
+  /* 标题行必须显示**当前筛选**的项目与它的会话数（不能一直显示全局总数） */
+  const head = await text('#view-sessions .page-head');
+  assert.ok(/\/|\.\.\./.test(head), '标题行没显示项目路径：' + head);
+  const rows = await count('#view-sessions tbody tr');
+  assert.ok(rows > 0 && rows < allRows,
+    '筛选后表格行数没变（还是全局的）：' + rows + ' vs ' + allRows);
+
+  await click((await page.$$('#sidebar .side-item'))[0], '左栏「全部」');
+  assert.equal(await count('#view-sessions tbody tr'), allRows, '回到「全部」行数不对');
+  assertNoErrors('会话视图浏览');
+});
+
+test('会话视图：勾选 → 汇总条 → 移到回收站 → 计数变化', async () => {
+  resetErrors();
+  await gotoView('sessions');
+  const before = await text('#view-sessions .toolbar button:last-child');
+  const boxes = await page.$$('#view-sessions tbody input[type=checkbox]');
+  assert.ok(boxes.length > 0, '会话表里没有复选框');
+  await boxes[0].click();
+  await page.waitForTimeout(200);
+  const sel = await text('#view-sessions .sel-text');
+  assert.ok(/已选 1 项/.test(sel), '汇总条没反映勾选：' + sel);
+
+  await click(page.locator('#view-sessions .sel-bar button', { hasText: '移到回收站' }), '移到回收站');
+  await page.waitForTimeout(900);
+  const after = await text('#view-sessions .toolbar button:last-child');
+  assert.notEqual(before, after, '回收站计数没变（删除后没刷新回收站）');
+  assertNoErrors('勾选删除');
+});
+
+test('会话视图：阈值删除的按钮文案跟着天数变', async () => {
+  resetErrors();
+  await gotoView('sessions');
+  const input = page.locator('#prune-days');
+  await input.fill('45');
+  await page.waitForTimeout(150);
+  const label = await text('#view-sessions .toolbar button.btn.danger');
+  assert.ok(/45/.test(label), '按钮文案没跟着天数变：' + label);
+  assert.ok(/天前的会话/.test(label), '按钮文案没说明删什么：' + label);
+
+  /* 真跑一次（days=1 → 演示数据里 1 天前的老会话会被删） */
+  await input.fill('1');
+  await page.waitForTimeout(150);
+  await click(page.locator('#view-sessions .toolbar button.btn.danger'), '阈值删除');
+  await page.waitForTimeout(1200);
+  assertNoErrors('阈值删除');
+});
+
+test('会话视图：整项目删除（确认框要报 memory 文件数）', async () => {
+  resetErrors();
+  await gotoView('sessions');
+
+  /* 挑一个**有 memory 文件**的项目 —— 确认框要报它。
+   * （没 memory 的项目不该提 memory：确认框只在真的有 memory 时才加那句警告） */
+  const api = await (await fetch(BASE + '/api/sessions?token=' + TOKEN)).json();
+  const idx = api.projects.findIndex((p) => p.memory_files > 0);
+  assert.ok(idx >= 0, '演示数据里没有带 memory 文件的项目');
+  const memCount = api.projects[idx].memory_files;
+
+  /* 左栏第 0 项是「全部」，项目项从第 1 项开始（顺序与 API 一致） */
+  const items = await page.$$('#sidebar .side-item');
+  await click(items[idx + 1], '左栏项目');
+
+  /* 捕获确认框的内容（全局 dialog handler 负责 accept，这里只记内容） */
+  lastDialog = '';
+  await page.click('#view-sessions .toolbar button.btn.danger');
+  await page.waitForTimeout(1200);
+  assert.ok(lastDialog.length > 0, '整项目删除没有确认框');
+  assert.ok(/会话/.test(lastDialog), '确认框没说要删会话：' + lastDialog);
+  /* memory 是长期记忆，确认框必须报出**数量** */
+  assert.ok(new RegExp(memCount + ' 个 memory 文件').test(lastDialog),
+    '确认框没报 memory 文件数（应为 ' + memCount + '）：' + lastDialog);
+  assertNoErrors('整项目删除');
+});
+
+test('会话视图：回收站入口 → 定位到页面底部 → 恢复 → 清空', async () => {
+  resetErrors();
+  await gotoView('sessions');
+  /* 回收站入口：有条目就定位到底部的面板；没条目就**不挂空面板**，
+   * 只在状态行说一句话（2026-11-30 用户指出过"每个项目下面都挂提示"）。 */
+  await click(page.locator('#view-sessions .toolbar button', { hasText: '回收站' }), '回收站入口');
+  await page.waitForTimeout(900);
+
+  if (await count('#sessions-trash') === 1) {
+    const scrolled = await page.evaluate(() => window.scrollY);
+    const maxScroll = await page.evaluate(() => document.body.scrollHeight - window.innerHeight);
+    assert.ok(scrolled > 0 || maxScroll <= 0, '点了回收站没定位到页面底部（scrollY=' + scrolled + '）');
+  } else {
+    const st = await text('#view-sessions .hint');
+    assert.ok(/回收站是空的|没有可恢复的条目/.test(st), '回收站为空时该给提示：' + st);
+  }
+
+  /* 恢复（有条目才点）——用 locator：恢复后面板会重渲染，旧的句柄会脱离 DOM */
+  const restores = page.locator('#sessions-trash tbody button');
+  if (await restores.count()) {
+    await click(restores.first(), '恢复');
+    await page.waitForTimeout(1200);
+    const status = await text('#view-sessions .hint');
+    assert.ok(!/失败/.test(status), '恢复失败：' + status);
+  }
+
+  /* 立即清空 */
+  const empties = page.locator('#sessions-trash button.btn.danger');
+  if (await empties.count()) {
+    await click(empties.first(), '立即清空');
+    await page.waitForTimeout(900);
+    /* 清空后**面板整个消失**（没有条目就不挂空面板） */
+    assert.equal(await count('#sessions-trash'), 0, '清空后不该还挂着回收站面板');
+  }
+  assertNoErrors('回收站');
+});
+
+test('回收站按项目过滤：项目视图只显示那个项目的条目', async () => {
+  resetErrors();
+  await gotoView('sessions');
+
+  /* 先回到「全部」：项目项的点击是**切换**语义（再点一次取消选中），
+   * 上一个用例结束时可能还选着某个项目 → 直接点会把它**取消**掉。
+   *
+   * 项目 ID 从**页面元素**上取（不要从新拉的 API 取）——
+   * 删除会改变体积 → API 的项目排序会变 → 索引对不上（2026-11-30 实测踩到）。 */
+  /* 用 locator（不是 elementHandle）：两次点击之间页面会重渲染，
+   * 旧的句柄会脱离 DOM（Playwright 会一直等到超时）。 */
+  const items = page.locator('#sidebar .side-item');
+  await click(items.nth(0), '左栏「全部」（重置）');
+  const projId = await items.nth(2).getAttribute('data-project-id');
+  await click(items.nth(2), '左栏项目（第二个）');
+
+  /* 项目视图里也有回收站入口 */
+  assert.ok(await count('#view-sessions .toolbar button:has-text("回收站")') > 0,
+    '项目视图该有回收站入口');
+  assert.equal(await count('#view-sessions .toolbar button:has-text("删除整个项目")'), 1,
+    '选中项目时该有「删除整个项目」按钮');
+
+  /* 面板里的条目**只属于这个项目** */
+  const rows = await page.$$eval('#sessions-trash tbody tr',
+    (ns) => ns.map((n) => n.getAttribute('data-project-id')));
+  for (const pid of rows) {
+    assert.equal(pid, projId, '回收站面板里混进了别的项目的条目：' + pid);
+  }
+  assertNoErrors('回收站过滤');
+});
+
+test('恢复后修改时间不变（跨设备恢复走的是复制路径）', async () => {
+  resetErrors();
+  await gotoView('sessions');
+
+  /* 从**页面表格**里挑一行（页面的状态与 API 可能差一拍）；
+   * 时间从 API 取绝对值 —— 页面上的相对时间会随时钟变。 */
+  const row = page.locator('#view-sessions tbody tr').first();
+  const id0 = (await row.locator('td.mono').textContent()).trim();
+  const api1 = await (await fetch(BASE + '/api/sessions?token=' + TOKEN)).json();
+  const target = api1.sessions.find((s) => s.id === id0);
+  assert.ok(target, 'API 里找不到页面上的会话 ' + id0);
+
+  await row.locator('input[type=checkbox]').click();
+  await page.waitForTimeout(200);
+  await click(page.locator('#view-sessions .sel-bar button', { hasText: '移到回收站' }), '移到回收站');
+  await page.waitForTimeout(1200);
+
+  /* 恢复 */
+  await click(page.locator('#view-sessions .toolbar button', { hasText: '回收站' }), '回收站入口');
+  await page.waitForTimeout(800);
+  await click(page.locator('#sessions-trash tbody button', { hasText: '恢复' }).first(), '恢复');
+  await page.waitForTimeout(1500);
+
+  /* 它回来了吗？mod_time 变了吗？ */
+  const api2 = await (await fetch(BASE + '/api/sessions?token=' + TOKEN)).json();
+  const back = api2.sessions.find((s) => s.id === target.id);
+  assert.ok(back, '恢复后会话不在列表里');
+  assert.equal(back.mod_time, target.mod_time,
+    '恢复后"最后修改"变了：' + target.mod_time + ' → ' + back.mod_time);
+  assertNoErrors('恢复后的时间');
+});
+
+test('项目视图里没有可恢复条目 → 不挂空面板', async () => {
+  resetErrors();
+  await gotoView('sessions');
+  const items = page.locator('#sidebar .side-item');
+  await click(items.nth(0), '左栏「全部」（重置）');
+  await click(items.nth(3), '左栏项目（第三个）');
+
+  const projId = await items.nth(3).getAttribute('data-project-id');
+  const has = await page.$$eval('#sessions-trash tbody tr',
+    (ns, id) => ns.some((n) => n.getAttribute('data-project-id') === id), projId);
+  if (!has) {
+    assert.equal(await count('#sessions-trash'), 0, '没有可恢复条目时不该挂一个空面板');
+  }
+  assertNoErrors('空回收站');
+});
+
+test('删了会话 → 它出现在所属项目下的回收站里', async () => {
+  resetErrors();
+  await gotoView('sessions');
+  /* 进第二个项目（ID 从页面元素上取，见上） */
+  /* 用 locator（不是 elementHandle）：两次点击之间页面会重渲染，
+   * 旧的句柄会脱离 DOM（Playwright 会一直等到超时）。 */
+  const items = page.locator('#sidebar .side-item');
+  await click(items.nth(0), '左栏「全部」（重置）');
+  const projId = await items.nth(2).getAttribute('data-project-id');
+  await click(items.nth(2), '左栏项目（第二个）');
+
+  /* 勾一个会话 → 删 */
+  const boxes = await page.$$('#view-sessions tbody input[type=checkbox]');
+  assert.ok(boxes.length > 0, '这个项目下没有会话');
+  await boxes[0].click();
+  await page.waitForTimeout(200);
+  await click(page.locator('#view-sessions .sel-bar button', { hasText: '移到回收站' }), '移到回收站');
+  await page.waitForTimeout(1000);
+
+  /* 回收站面板里应该有它，且归属正确 */
+  const rows = await page.$$eval('#sessions-trash tbody tr',
+    (ns) => ns.map((n) => n.getAttribute('data-project-id')));
+  assert.ok(rows.length > 0, '删完回收站面板该有条目');
+  for (const pid of rows) {
+    assert.equal(pid, projId, '回收站里混进了别的项目：' + pid);
+  }
+  assertNoErrors('删除后回收站');
+});
+
+test('遍历所有视图的所有按钮：点下去都不许报错', async () => {
+  resetErrors();
+  /* 这条是"怎么点都不出错"的兜底：把每个视图里**非破坏性**的按钮全点一遍。 */
+  for (const view of ['usage', 'providers', 'claude', 'sessions']) {
+    await gotoView(view);
+    const n = await page.$$eval('#view-' + view + ' button', (ns) => ns.length);
+    for (let i = 0; i < n; i++) {
+      const btns = await page.$$('#view-' + view + ' button');
+      if (i >= btns.length) { break; }
+      const label = ((await btns[i].textContent()) || '').trim();
+      if (DESTRUCTIVE.test(label)) { continue; }
+      if (!(await btns[i].isVisible())) { continue; }
+      /* 禁用的按钮用户也点不动 —— 跳过（Playwright 点 disabled 会一直等到超时） */
+      if (!(await btns[i].isEnabled())) { continue; }
+      await btns[i].click();
+      await page.waitForTimeout(150);
+    }
+  }
+  assertNoErrors('遍历点击');
+});

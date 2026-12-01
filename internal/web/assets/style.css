@@ -423,8 +423,8 @@ tbody tr:last-child td { border-bottom: 0; }
 /* ---------- 左栏：对象列表 ---------- */
 
 .sidebar {
-  width: 232px;
-  flex: 0 0 232px;
+  width: 348px;
+  flex: 0 0 348px;
   border-right: 1px solid var(--border);
   background: var(--surface-1);
   padding: 14px 10px 24px;
@@ -462,6 +462,14 @@ tbody tr:last-child td { border-bottom: 0; }
   font-weight: 600;
 }
 .side-item .sub { display: block; color: var(--text-muted); font-size: 12px; font-weight: 400; }
+/* 工作目录可能很长 → 单行 + 省略号（完整值在 title 里）。
+ * 不加这条的话长路径会**断词换行**（"community-" / "management"），列表被撑得很乱。 */
+.side-item .side-cwd {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .side-item .warn { display: block; color: #b3541e; font-size: 12px; font-weight: 400; }
 
 @media (prefers-color-scheme: dark) {
@@ -507,7 +515,10 @@ tbody tr:last-child td { border-bottom: 0; }
   align-items: baseline;
   gap: 10px;
   flex-wrap: wrap;
-  margin-bottom: 12px;
+  /* 头部与下面的工具栏拉开距离（2026-11-30 用户指出"太近了"）。
+   * #view-sessions 是 flex 容器 → margin **不折叠**，实际间距 = 这里的
+   * margin-bottom + .toolbar 的 margin-top。 */
+  margin-bottom: 22px;
 }
 .page-head h2 { font-size: 16px; margin: 0; font-weight: 600; }
 .page-head .sub { color: var(--text-muted); font-size: 12px; }
@@ -698,3 +709,136 @@ tbody tr:last-child td { border-bottom: 0; }
   margin-top: 8px;
 }
 .editor-foot .spacer { flex: 1; }
+
+/* ---------- 会话视图 ---------- */
+
+/* 会话表与回收站表**共用一套列宽**（.w-*）——
+ *
+ * 两张表的同名列必须**严格对齐**（2026-11-30 用户指出"列错位、没对齐"）。
+ * 做法：
+ *   - table-layout: fixed → 列宽只认 .w-* 的值，不受内容长度影响
+ *   - width: max-content → 表宽 = 各列宽之和，**不随视口拉伸**
+ *     （拉伸的话多出来的空间会被平摊，两张表的列就又错位了）
+ *   - 回收站表比会话表多两列（删除时间 / 操作），但它们在**末尾**，
+ *     所以前面 6 列的位置完全一致
+ */
+.session-table {
+  table-layout: fixed;
+  min-width: 100%;
+}
+/* 固定宽的列：两张表**必须完全一致**，否则同名列会错位。
+ *
+ * **id 列不给固定宽度** —— 它自适应，吃掉表格剩余的空间。这样两张表的
+ * id 列起点相同（起点 = 前面各列宽之和，与视口宽度无关），而宽度可以不同。
+ */
+.session-table .w-check   { width: 40px; }
+.session-table .w-title   { width: 250px; }
+.session-table .w-project { width: 210px; }
+.session-table .w-size    { width: 92px; }
+.session-table .w-time    { width: 145px; }
+.session-table .w-del     { width: 145px; }
+.session-table .w-act     { width: 92px; }
+/* 回收站表比会话表宽（多两列）→ 让它按内容撑开，横向滚动。 */
+.session-table.trash-table { width: max-content; }
+
+/* 固定布局下内容不会自己截断 → 溢出用省略号（跟会话表一致）。 */
+.session-table td {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 会话视图要撑满剩余高度（表格自己滚）。
+ *
+ * **必须带 :not([hidden])** —— 隐藏视图的规则是 `.view[hidden] { display: none }`
+ * （特异性 0,2,0），而裸的 `#view-sessions`（1,0,0）**特异性更高会盖过它**
+ * → 隐藏的视图照样显示出来，和别的视图叠在一起。
+ */
+#view-sessions:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+  min-height: calc(100vh - 122.5px);
+}
+
+/* 左栏项目行：条目 + 删除按钮平级（按钮不能套按钮）。 */
+.side-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 2px;
+}
+.side-row .side-item { flex: 1; min-width: 0; }
+/* 工具栏里的天数输入。 */
+.inline-label {
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+.num-input {
+  font: inherit;
+  font-size: 13px;
+  width: 4.5em;
+  padding: 4px 6px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--page);
+  color: var(--text-primary);
+}
+
+/* 危险操作按钮（删除 / 清空）。 */
+.btn.danger {
+  border-color: #b3261e;
+  color: #b3261e;
+}
+.btn.danger:hover { background: rgba(179, 38, 30, .08); }
+.btn.danger:disabled {
+  border-color: var(--border);
+  color: var(--text-muted);
+  cursor: default;
+}
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) .btn.danger { color: #f2b8b5; }
+  :root:where(:not([data-theme="light"])) .btn.danger:hover { background: rgba(242, 184, 181, .12); }
+}
+:root[data-theme="dark"] .btn.danger { color: #f2b8b5; }
+:root[data-theme="dark"] .btn.danger:hover { background: rgba(242, 184, 181, .12); }
+
+/* 表头排序按钮：看起来还是表头，点一下换排序。 */
+.sort-btn {
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  border: none;
+  background: transparent;
+  color: inherit;
+  padding: 0;
+  cursor: pointer;
+}
+.sort-btn:hover { color: var(--text-primary); }
+
+/* 会话表里的几列。 */
+.cell-title { max-width: 32em; overflow: hidden; text-overflow: ellipsis; }
+.cell-project { color: var(--text-secondary); }
+td.mono, .mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+/* 底部汇总条：已选 N 项 + 删除按钮。 */
+.sel-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+  padding: 9px 12px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface-1);
+  position: sticky;
+  bottom: 0;
+}
+.sel-bar .spacer { flex: 1; }
+.sel-text { font-size: 13px; color: var(--text-secondary); }
+
+/* 回收站面板。 */
+.trash-card { margin-top: 18px; }
+.trash-card .card-head { align-items: center; }

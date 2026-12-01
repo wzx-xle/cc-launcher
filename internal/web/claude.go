@@ -35,6 +35,18 @@ type claudeFileSpec struct {
 //     会一直撞；它是状态不是配置；里面还有 OAuth 账号信息与主机指纹
 //   - 项目级文件 —— 网页挂在 daemon 里是全局的，不知道"当前项目"是哪个；
 //     而且项目文件跟着 git 走，在网页上改容易和 git 打架
+//
+// # 与「会话」视图的分工（两件事，别混）
+//
+// 本文件（**Claude 视图**）只管**用户级**两个文件的**编辑**。
+//
+// 「会话」视图（internal/web/sessions.go）只管 `~/.claude/projects/` 下会话
+// 文件的**查看与删除** —— **不碰项目里跟着 git 走的任何文件**，也**不提供
+// 编辑器**（会话记录是聊天记录，不是配置）。
+//
+// 原来"不做项目级文件"的三条理由里，"项目文件跟着 git 走，在网页上改容易和
+// git 打架"**不适用于会话文件** —— 会话文件根本不在项目目录里，它在
+// `~/.claude/projects/` 下，不跟 git 走，删它不会跟 git 打架。
 func (s *Server) claudeFileSpecs() []claudeFileSpec {
 	specs := make([]claudeFileSpec, 0, 2)
 	if s.opts.ClaudeSettingsPath != "" {

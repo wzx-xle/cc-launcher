@@ -1,0 +1,639 @@
+package web
+
+import (
+	"encoding/json"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"cc-launcher/internal/sessionindex"
+)
+
+// projectDirName 是测试里用的项目目录名。
+//
+// 它长得像真实的编码目录名（含用户名），用来断言**它绝不出现在响应里**。
+const projectDirName = "-home-user-workspace-demo"
+
+// writeSessionFile 造一个会话记录文件。
+func (e *consoleEnv) writeSessionFile(t *testing.T, project, id, content string) string {
+	t.Helper()
+	dir := filepath.Join(e.projectsDir, project)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(dir, id+".jsonl")
+	if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// getSessions 拉一次会话索引。
+func (e *consoleEnv) getSessions(t *testing.T, query string) sessionsResponse {
+	t.Helper()
+	path := "/api/sessions"
+	if query != "" {
+		path += "?" + query
+	}
+	resp, body := e.do(t, http.MethodGet, path, nil, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("状态 = %d，body = %s", resp.StatusCode, body)
+	}
+	var out sessionsResponse
+	if err := json.Unmarshal(body, &out); err != nil {
+		t.Fatalf("响应不是合法 JSON: %v\n%s", err, body)
+	}
+	return out
+}
+
+// ---------------------------------------------------------------------------
+// 列表
+// ---------------------------------------------------------------------------
+
+// TestAPISessions_ListsSessions 断言会话索引被列出来，字段名符合 spec。
+func TestAPISessions_ListsSessions(t *testing.T) {
+	e := newConsoleServer(t)
+	e.writeSessionFile(t, projectDirName, "S1", `{"type":"attachment","cwd":"/srv/proj"}`+"\n")
+
+	out := e.getSessions(t, "")
+	if !out.ProjectsDirAvailable {
+		t.Error("会话目录存在时 projects_dir_available 应为 true")
+	}
+	if len(out.Sessions) != 1 {
+		t.Fatalf("会话数 = %d，期望 1: %+v", len(out.Sessions), out.Sessions)
+	}
+	s := out.Sessions[0]
+	if s.ID != "S1" {
+		t.Errorf("id = %q", s.ID)
+	}
+	if s.Project != sessionindex.ProjectID(projectDirName) {
+		t.Errorf("project = %q，期望不透明 ID %q", s.Project, sessionindex.ProjectID(projectDirName))
+	}
+	if s.Size != 40 {
+		t.Errorf("size = %d，期望 40", s.Size)
+	}
+	if _, err := time.Parse(time.RFC3339, s.ModTime); err != nil {
+		t.Errorf("mod_time 不是 RFC 3339: %q", s.ModTime)
+	}
+	if len(out.Projects) != 1 || out.Projects[0].SessionCount != 1 {
+		t.Errorf("项目列表不对: %+v", out.Projects)
+	}
+}
+
+// TestAPISessions_FieldNames 断言响应里的字段名与 spec 一致。
+//
+// spec: "The response MUST use the field names `id`, `cwd`, `title`, `size`,
+// `mod_time` and `project`" —— 字段名变了就是 breaking change。
+func TestAPISessions_FieldNames(t *testing.T) {
+	e := newConsoleServer(t)
+	e.writeSessionFile(t, projectDirName, "S1", `{"type":"attachment","cwd":"/srv/proj"}`+"\n")
+
+	resp, body := e.do(t, http.MethodGet, "/api/sessions", nil, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("状态 = %d", resp.StatusCode)
+	}
+	for _, key := range []string{`"id"`, `"cwd"`, `"title"`, `"size"`, `"mod_time"`, `"project"`} {
+		if !strings.Contains(string(body), key) {
+			t.Errorf("响应应含字段 %s：%s", key, body)
+		}
+	}
+}
+
+// TestAPISessions_MissingProjectsDir 断言会话目录不存在 → 空列表 + 标记不可用。
+func TestAPISessions_MissingProjectsDir(t *testing.T) {
+	e := newConsoleServer(t)
+	// 删掉 projects 目录
+	if err := os.RemoveAll(e.projectsDir); err != nil {
+		t.Fatal(err)
+	}
+	out := e.getSessions(t, "")
+	if out.ProjectsDirAvailable {
+		t.Error("目录不存在时 projects_dir_available 应为 false")
+	}
+	if len(out.Sessions) != 0 {
+		t.Errorf("会话应为空: %+v", out.Sessions)
+	}
+}
+
+// TestAPISessions_Sort 断言 sort 参数生效。
+func TestAPISessions_Sort(t *testing.T) {
+	e := newConsoleServer(t)
+	e.writeSessionFile(t, projectDirName, "S1", `{"type":"attachment","cwd":"/a"}`+"\n")
+	e.writeSessionFile(t, projectDirName, "S2", `{"type":"attachment","cwd":"/b"}`+"\n")
+	// 让 S2 更大
+	big := strings.Repeat("x", 500)
+	e.writeSessionFile(t, projectDirName, "S2", `{"type":"attachment","cwd":"/b","pad":"`+big+`"}`+"\n")
+
+	out := e.getSessions(t, "sort=size")
+	if len(out.Sessions) != 2 {
+		t.Fatalf("会话数 = %d", len(out.Sessions))
+	}
+	if out.Sessions[0].Size < out.Sessions[1].Size {
+		t.Errorf("sort=size 应按体积倒序: %+v", out.Sessions)
+	}
+}
+
+// TestAPISessions_RefreshForcesRescan 断言 refresh=1 触发重扫。
+func TestAPISessions_RefreshForcesRescan(t *testing.T) {
+	e := newConsoleServer(t)
+	e.writeSessionFile(t, projectDirName, "S1", `{"type":"attachment","cwd":"/a"}`+"\n")
+	e.getSessions(t, "")
+	e.writeSessionFile(t, projectDirName, "S2", `{"type":"attachment","cwd":"/a"}`+"\n")
+	out := e.getSessions(t, "refresh=1")
+	if len(out.Sessions) != 2 {
+		t.Errorf("refresh 后应看到 2 个会话: %+v", out.Sessions)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 脱敏（护栏）
+// ---------------------------------------------------------------------------
+
+// TestAPISessions_NoProjectDirNameInResponse 是**护栏测试**：
+// 响应里**不含任何项目目录名**。
+//
+// 项目目录名是编码后的绝对路径（含用户名）——比脱敏后的 cwd 泄露更多。
+func TestAPISessions_NoProjectDirNameInResponse(t *testing.T) {
+	e := newConsoleServer(t)
+	// cwd 落在 HOME 下 → 脱敏成 ~/work/demo（**不含**项目目录名）。
+	cwd := filepath.Join(e.dir, "work", "demo")
+	e.writeSessionFile(t, projectDirName, "S1",
+		`{"type":"attachment","cwd":"`+filepath.ToSlash(cwd)+`"}`+"\n")
+
+	resp, body := e.do(t, http.MethodGet, "/api/sessions", nil, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("状态 = %d", resp.StatusCode)
+	}
+	if strings.Contains(string(body), projectDirName) {
+		t.Errorf("响应里出现了项目目录名 %q：%s", projectDirName, body)
+	}
+	// cwd 应脱敏成 ~/...
+	if !strings.Contains(string(body), `"cwd":"~/work/demo"`) {
+		t.Errorf("cwd 应脱敏成 ~/work/demo：%s", body)
+	}
+}
+
+// TestAPISessionsTrash_NoAbsolutePathInResponse 是**护栏测试**：
+// 回收站响应里**不含绝对路径**，也**不含项目目录名**。
+//
+// 回收站是**另一个 endpoint** —— spec 原来的脱敏 requirement 只覆盖
+// "session endpoint 报的工作目录"，回收站不在覆盖范围内 → 真实漏洞。
+//
+// **原路径整个不进响应**（spec：the original path MUST NOT appear in a
+// response）：它是编码后的绝对路径
+// （`~/.claude/projects/-home-user-workspace-proj/S1.jsonl`），**里面含项目
+// 目录名 → 含用户名**。只过 pathutil.Shorten **挡不住**——Shorten 只去掉
+// home 前缀，编码后的目录名还在路径里。响应里报的是**工作目录**。
+func TestAPISessionsTrash_NoAbsolutePathInResponse(t *testing.T) {
+	e := newConsoleServer(t)
+	cwd := filepath.Join(e.dir, "work", "demo")
+	record := e.writeSessionFile(t, projectDirName, "S1",
+		`{"type":"attachment","cwd":"`+filepath.ToSlash(cwd)+`"}`+"\n")
+
+	pid := sessionindex.ProjectID(projectDirName)
+	resp, body := e.do(t, http.MethodDelete, "/api/sessions/p/"+pid+"/S1", nil, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("删除失败: %d %s", resp.StatusCode, body)
+	}
+
+	resp, body = e.do(t, http.MethodGet, "/api/sessions/trash", nil, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("状态 = %d", resp.StatusCode)
+	}
+	if strings.Contains(string(body), e.dir) {
+		t.Errorf("回收站响应里出现了绝对路径：%s", body)
+	}
+	if strings.Contains(string(body), record) {
+		t.Errorf("回收站响应里出现了原路径：%s", body)
+	}
+	// **项目目录名也不该出现**（它含用户名）。
+	if strings.Contains(string(body), projectDirName) {
+		t.Errorf("回收站响应里出现了项目目录名 %q：%s", projectDirName, body)
+	}
+	// 报的是脱敏后的工作目录
+	if !strings.Contains(string(body), `"cwd":"~/work/demo"`) {
+		t.Errorf("回收站响应应报脱敏后的工作目录：%s", body)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 删除
+// ---------------------------------------------------------------------------
+
+// TestAPISessionDelete_MovesToTrash 断言删会话 → 文件进回收站、原处清空。
+func TestAPISessionDelete_MovesToTrash(t *testing.T) {
+	e := newConsoleServer(t)
+	record := e.writeSessionFile(t, projectDirName, "S1", `{"type":"attachment","cwd":"/a"}`+"\n")
+	// 附属目录
+	companion := filepath.Join(e.projectsDir, projectDirName, "S1")
+	if err := os.MkdirAll(companion, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	pid := sessionindex.ProjectID(projectDirName)
+	resp, body := e.do(t, http.MethodDelete, "/api/sessions/p/"+pid+"/S1", nil, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("状态 = %d，body = %s", resp.StatusCode, body)
+	}
+	var del deleteResponse
+	if err := json.Unmarshal(body, &del); err != nil {
+		t.Fatal(err)
+	}
+	if del.Deleted != 1 {
+		t.Errorf("deleted = %d，期望 1", del.Deleted)
+	}
+	if del.Bytes <= 0 {
+		t.Errorf("bytes = %d，期望 > 0", del.Bytes)
+	}
+	if _, err := os.Stat(record); !os.IsNotExist(err) {
+		t.Errorf("记录文件应被搬走: %v", err)
+	}
+	if _, err := os.Stat(companion); !os.IsNotExist(err) {
+		t.Errorf("附属目录应被搬走: %v", err)
+	}
+	// 回收站里出现条目
+	entries, err := os.ReadDir(e.trashDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 {
+		t.Errorf("回收站条目数 = %d，期望 1", len(entries))
+	}
+	// 索引缓存失效 → 会话不再出现
+	out := e.getSessions(t, "")
+	if len(out.Sessions) != 0 {
+		t.Errorf("删除后索引应失效: %+v", out.Sessions)
+	}
+}
+
+// TestAPISessionDelete_TraversalRejected 断言路径穿越 → 404 且不碰文件系统。
+func TestAPISessionDelete_TraversalRejected(t *testing.T) {
+	e := newConsoleServer(t)
+	pid := sessionindex.ProjectID(projectDirName)
+
+	for _, bad := range []string{
+		"..%2F..%2Fetc%2Fpasswd",
+		"..",
+		"a%2Fb",
+		`a%5Cb`,
+		"C%3Afoo",
+	} {
+		resp, _ := e.do(t, http.MethodDelete, "/api/sessions/p/"+pid+"/"+bad, nil, nil)
+		if resp.StatusCode != http.StatusNotFound {
+			t.Errorf("session id %q 状态 = %d，期望 404", bad, resp.StatusCode)
+		}
+	}
+}
+
+// TestAPIProjectDelete_InvalidIDRejected 断言非法形态的项目 ID → 404。
+func TestAPIProjectDelete_InvalidIDRejected(t *testing.T) {
+	e := newConsoleServer(t)
+	e.writeSessionFile(t, projectDirName, "S1", `{"type":"attachment","cwd":"/a"}`+"\n")
+
+	for _, bad := range []string{"nothex!!", "ABCDEF12", "abc", "abcdef123", "..%2F.."} {
+		resp, _ := e.do(t, http.MethodDelete, "/api/sessions/p/"+bad, nil, nil)
+		if resp.StatusCode != http.StatusNotFound {
+			t.Errorf("项目 ID %q 状态 = %d，期望 404", bad, resp.StatusCode)
+		}
+	}
+	// 文件还在
+	if _, err := os.Stat(filepath.Join(e.projectsDir, projectDirName, "S1.jsonl")); err != nil {
+		t.Errorf("不该动会话目录里的文件: %v", err)
+	}
+}
+
+// TestAPIProjectDelete_MovesWholeProject 断言整项目删除（含 memory/）。
+func TestAPIProjectDelete_MovesWholeProject(t *testing.T) {
+	e := newConsoleServer(t)
+	e.writeSessionFile(t, projectDirName, "S1", `{"type":"attachment","cwd":"/a"}`+"\n")
+	e.writeSessionFile(t, projectDirName, "S2", `{"type":"attachment","cwd":"/a"}`+"\n")
+	memDir := filepath.Join(e.projectsDir, projectDirName, "memory")
+	if err := os.MkdirAll(memDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(memDir, "note.md"), []byte("记忆"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	pid := sessionindex.ProjectID(projectDirName)
+	resp, body := e.do(t, http.MethodDelete, "/api/sessions/p/"+pid, nil, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("状态 = %d，body = %s", resp.StatusCode, body)
+	}
+	var del deleteResponse
+	if err := json.Unmarshal(body, &del); err != nil {
+		t.Fatal(err)
+	}
+	if del.Deleted != 2 {
+		t.Errorf("deleted = %d，期望 2", del.Deleted)
+	}
+	// 项目目录整体没了
+	if _, err := os.Stat(filepath.Join(e.projectsDir, projectDirName)); !os.IsNotExist(err) {
+		t.Errorf("项目目录应被搬走: %v", err)
+	}
+	// 回收站里能看到 memory
+	out := e.getSessions(t, "")
+	_ = out
+	entries, err := os.ReadDir(e.trashDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("回收站条目数 = %d，期望 1", len(entries))
+	}
+	found := false
+	_ = filepath.Walk(filepath.Join(e.trashDir, entries[0].Name()), func(p string, info os.FileInfo, err error) error {
+		if err == nil && info != nil && info.Name() == "note.md" {
+			found = true
+		}
+		return nil
+	})
+	if !found {
+		t.Error("memory 文件应随项目进回收站")
+	}
+}
+
+// TestAPISessionsPrune_DeletesOldOnly 断言阈值删只删够旧的。
+func TestAPISessionsPrune_DeletesOldOnly(t *testing.T) {
+	e := newConsoleServer(t)
+	e.writeSessionFile(t, projectDirName, "old", `{"type":"attachment","cwd":"/a"}`+"\n")
+	e.writeSessionFile(t, projectDirName, "new", `{"type":"attachment","cwd":"/a"}`+"\n")
+
+	// 把 old 的 mtime 推到 30 天前
+	oldPath := filepath.Join(e.projectsDir, projectDirName, "old.jsonl")
+	past := time.Now().Add(-30 * 24 * time.Hour)
+	if err := os.Chtimes(oldPath, past, past); err != nil {
+		t.Fatal(err)
+	}
+
+	resp, body := e.do(t, http.MethodPost, "/api/sessions/prune", map[string]int{"days": 7}, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("状态 = %d，body = %s", resp.StatusCode, body)
+	}
+	var pr pruneResponse
+	if err := json.Unmarshal(body, &pr); err != nil {
+		t.Fatal(err)
+	}
+	if pr.Deleted != 1 || pr.Failed != 0 {
+		t.Errorf("prune 结果不对: %+v", pr)
+	}
+	if _, err := os.Stat(oldPath); !os.IsNotExist(err) {
+		t.Errorf("旧的应被删: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(e.projectsDir, projectDirName, "new.jsonl")); err != nil {
+		t.Errorf("新的不该被删: %v", err)
+	}
+}
+
+// TestAPISessionsPrune_RejectsZeroDays 断言 days < 1 → 400 且不删任何东西。
+func TestAPISessionsPrune_RejectsZeroDays(t *testing.T) {
+	e := newConsoleServer(t)
+	e.writeSessionFile(t, projectDirName, "S1", `{"type":"attachment","cwd":"/a"}`+"\n")
+
+	for _, days := range []int{0, -1} {
+		resp, _ := e.do(t, http.MethodPost, "/api/sessions/prune", map[string]int{"days": days}, nil)
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Errorf("days=%d 状态 = %d，期望 400", days, resp.StatusCode)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(e.projectsDir, projectDirName, "S1.jsonl")); err != nil {
+		t.Errorf("不该删任何东西: %v", err)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 回收站
+// ---------------------------------------------------------------------------
+
+// TestAPISessionsTrash_Restore 断言恢复把文件放回原处。
+func TestAPISessionsTrash_Restore(t *testing.T) {
+	e := newConsoleServer(t)
+	record := e.writeSessionFile(t, projectDirName, "S1", `{"type":"attachment","cwd":"/a"}`+"\n")
+
+	pid := sessionindex.ProjectID(projectDirName)
+	resp, _ := e.do(t, http.MethodDelete, "/api/sessions/p/"+pid+"/S1", nil, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("删除失败: %d", resp.StatusCode)
+	}
+
+	// 取条目 id
+	resp, body := e.do(t, http.MethodGet, "/api/sessions/trash", nil, nil)
+	var tr trashResponse
+	if err := json.Unmarshal(body, &tr); err != nil {
+		t.Fatal(err)
+	}
+	if tr.Count != 1 {
+		t.Fatalf("回收站条目数 = %d，期望 1", tr.Count)
+	}
+
+	resp, body = e.do(t, http.MethodPost, "/api/sessions/trash/"+tr.Entries[0].ID+"/restore", nil, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("恢复失败: %d %s", resp.StatusCode, body)
+	}
+	if _, err := os.Stat(record); err != nil {
+		t.Errorf("记录文件没恢复: %v", err)
+	}
+}
+
+// TestAPISessionsTrash_Empty 断言"立即清空"。
+func TestAPISessionsTrash_Empty(t *testing.T) {
+	e := newConsoleServer(t)
+	e.writeSessionFile(t, projectDirName, "S1", `{"type":"attachment","cwd":"/a"}`+"\n")
+	pid := sessionindex.ProjectID(projectDirName)
+	e.do(t, http.MethodDelete, "/api/sessions/p/"+pid+"/S1", nil, nil)
+
+	resp, body := e.do(t, http.MethodDelete, "/api/sessions/trash", nil, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("状态 = %d，body = %s", resp.StatusCode, body)
+	}
+	var out map[string]int
+	if err := json.Unmarshal(body, &out); err != nil {
+		t.Fatal(err)
+	}
+	if out["removed"] != 1 {
+		t.Errorf("removed = %d，期望 1", out["removed"])
+	}
+	entries, err := os.ReadDir(e.trashDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("回收站应为空: %+v", entries)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// CSRF 闸
+// ---------------------------------------------------------------------------
+
+// TestAPISessions_WriteGuarded 断言写接口受 CSRF 闸约束。
+func TestAPISessions_WriteGuarded(t *testing.T) {
+	e := newConsoleServer(t)
+	e.writeSessionFile(t, projectDirName, "S1", `{"type":"attachment","cwd":"/a"}`+"\n")
+	pid := sessionindex.ProjectID(projectDirName)
+
+	// 非 JSON content-type → 415
+	resp, _ := e.do(t, http.MethodDelete, "/api/sessions/p/"+pid+"/S1", nil,
+		map[string]string{"Content-Type": "text/plain"})
+	if resp.StatusCode != http.StatusUnsupportedMediaType {
+		t.Errorf("状态 = %d，期望 415", resp.StatusCode)
+	}
+
+	// 跨源 → 403
+	resp, _ = e.do(t, http.MethodDelete, "/api/sessions/p/"+pid+"/S1", nil,
+		map[string]string{"Origin": "http://evil.example"})
+	if resp.StatusCode != http.StatusForbidden {
+		t.Errorf("状态 = %d，期望 403", resp.StatusCode)
+	}
+
+	// 文件还在
+	if _, err := os.Stat(filepath.Join(e.projectsDir, projectDirName, "S1.jsonl")); err != nil {
+		t.Errorf("被拒的请求不该动文件: %v", err)
+	}
+}
+
+// TestAPISessions_DeleteFailureKeepsIndex 断言**删除失败时索引不变**。
+func TestAPISessions_DeleteFailureKeepsIndex(t *testing.T) {
+	e := newConsoleServer(t)
+	e.writeSessionFile(t, projectDirName, "S1", `{"type":"attachment","cwd":"/a"}`+"\n")
+
+	// 把回收站目录变成一个文件 → 回收站不可用 → 删除失败
+	if err := os.RemoveAll(e.trashDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(e.trashDir, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	pid := sessionindex.ProjectID(projectDirName)
+	resp, _ := e.do(t, http.MethodDelete, "/api/sessions/p/"+pid+"/S1", nil, nil)
+	if resp.StatusCode == http.StatusOK {
+		t.Error("回收站不可用时删除不该成功")
+	}
+	// 索引里还在
+	out := e.getSessions(t, "")
+	if len(out.Sessions) != 1 {
+		t.Errorf("删除失败后索引应不变: %+v", out.Sessions)
+	}
+}
+
+// TestAPISessions_FullChain 断言**全链路**：列 → 删 → 回收站有 → 恢复 → 又有了。
+//
+// 这是 design.md 里"手工验证"那条的**可重复版本** —— 手工点一遍只能验一次，
+// 钉成用例才能守住。
+func TestAPISessions_FullChain(t *testing.T) {
+	e := newConsoleServer(t)
+	record := e.writeSessionFile(t, projectDirName, "S1", `{"type":"attachment","cwd":"/a"}`+"\n")
+	pid := sessionindex.ProjectID(projectDirName)
+
+	// 1) 列得出来
+	out := e.getSessions(t, "")
+	if len(out.Sessions) != 1 || out.Sessions[0].Project != pid {
+		t.Fatalf("列不出来: %+v", out.Sessions)
+	}
+
+	// 2) 删 → 文件没了
+	resp, _ := e.do(t, http.MethodDelete, "/api/sessions/p/"+pid+"/S1", nil, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("删除失败: %d", resp.StatusCode)
+	}
+	if _, err := os.Stat(record); !os.IsNotExist(err) {
+		t.Fatalf("记录文件应被搬走: %v", err)
+	}
+	out = e.getSessions(t, "")
+	if len(out.Sessions) != 0 {
+		t.Fatalf("删完索引里不该还有: %+v", out.Sessions)
+	}
+
+	// 3) 回收站里有
+	resp, body := e.do(t, http.MethodGet, "/api/sessions/trash", nil, nil)
+	var tr trashResponse
+	if err := json.Unmarshal(body, &tr); err != nil {
+		t.Fatal(err)
+	}
+	if tr.Count != 1 || !tr.Entries[0].Valid {
+		t.Fatalf("回收站条目不对: %+v", tr)
+	}
+
+	// 4) 恢复 → 文件回来了
+	resp, body = e.do(t, http.MethodPost, "/api/sessions/trash/"+tr.Entries[0].ID+"/restore", nil, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("恢复失败: %d %s", resp.StatusCode, body)
+	}
+	if _, err := os.Stat(record); err != nil {
+		t.Fatalf("记录文件没恢复: %v", err)
+	}
+	out = e.getSessions(t, "")
+	if len(out.Sessions) != 1 {
+		t.Fatalf("恢复后索引里该有: %+v", out.Sessions)
+	}
+}
+
+// TestProjectID_StableAcrossRequests 断言**项目 ID 稳定**。
+//
+// 两次独立请求（中间无目录增删）→ ID 相同；新增/删除项目 → 其余项目的 ID
+// **不变**。
+//
+// 这是"哈希派生 → 天然满足"的性质，但**必须有用例钉住**：哪天有人把 ID 改成
+// 序号（扫描顺序派生），目录一增删，页面上所有项目的 ID 就全变了 —— 用户
+// 刚拿到的删除链接立刻失效。
+func TestProjectID_StableAcrossRequests(t *testing.T) {
+	e := newConsoleServer(t)
+	e.writeSessionFile(t, "-home-u-a", "S1", `{"type":"attachment","cwd":"/a"}`+"\n")
+	e.writeSessionFile(t, "-home-u-b", "S2", `{"type":"attachment","cwd":"/b"}`+"\n")
+
+	ids := func() map[string]string {
+		out := e.getSessions(t, "")
+		m := map[string]string{}
+		for _, p := range out.Projects {
+			m[p.ID] = p.Cwd
+		}
+		return m
+	}
+
+	first := ids()
+	if len(first) != 2 {
+		t.Fatalf("项目数 = %d，期望 2: %+v", len(first), first)
+	}
+	// 记下两个项目各自的 ID 与 cwd（后面拿它们比）
+	idA, idB := "", ""
+	for id, cwd := range first {
+		if cwd == "/a" {
+			idA = id
+		}
+		if cwd == "/b" {
+			idB = id
+		}
+	}
+	if idA == "" || idB == "" {
+		t.Fatalf("没拿到两个项目的 ID: %+v", first)
+	}
+
+	// 第二次请求：ID 必须一样
+	second := ids()
+	if second[idA] != "/a" || second[idB] != "/b" {
+		t.Errorf("两次请求的项目 ID 不一致: %+v vs %+v", first, second)
+	}
+
+	// 新增一个项目 → 原有项目的 ID 不变
+	e.writeSessionFile(t, "-home-u-c", "S3", `{"type":"attachment","cwd":"/c"}`+"\n")
+	third := ids()
+	if third[idA] != "/a" || third[idB] != "/b" {
+		t.Errorf("新增项目后原有项目的 ID 变了: %+v → %+v", second, third)
+	}
+
+	// 删掉一个项目 → 其余项目的 ID 不变
+	if err := os.RemoveAll(filepath.Join(e.projectsDir, "-home-u-a")); err != nil {
+		t.Fatal(err)
+	}
+	fourth := ids()
+	if len(fourth) != 2 {
+		t.Fatalf("项目数 = %d，期望 2: %+v", len(fourth), fourth)
+	}
+	if fourth[idB] != "/b" {
+		t.Errorf("删除项目后其余项目的 ID 变了: %+v → %+v", third, fourth)
+	}
+}

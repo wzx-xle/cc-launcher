@@ -34,9 +34,24 @@ Claude Code Launcher — 一个终端启动器，在启动 Claude Code 时提供
    - grep 是文本匹配，会把同名方法一并算进来：改 `provider.Manager.Get` 时，`grep "\.Get("` 会把 `internal/web/server.go` 里 7 处 `url.Values.Get` 甩出来，误判成要动一片无关代码；LSP 是符号级匹配，能精确区分
    - LSP 工具已启用（`ENABLE_LSP_TOOL=1` + `gopls-lsp` 插件），但它是 deferred 的——先用 `ToolSearch` 加载 schema 再调
 
+## 销毁性操作的验收纪律（2026-11-30 血的教训）
+
+**任何会删用户数据的操作，验收一律在 Docker 容器里跑，绝不在真实 HOME 上跑。**
+
+- **事故**：web-session-console 的会话视图验收时，我在**真实** `~/.claude/projects/` 上跑了 `POST /api/sessions/prune {"days":1}` —— 阈值语义是"删掉 mtime 早于 N 天的会话"，于是用户 **36 个真实会话里的 34 个（186 MB）** 被判定命中搬进回收站；紧接着一条 `DELETE /api/sessions/trash`（本意是清掉探针残留）把**整个回收站清空** → 那 34 份会话转录**永久丢失**（无云端副本、无快照、ext4 回收需要 sudo 且成功率极低）
+- **两处错**：① 阈值删是**全局**作用（作用于所有会话），我却以为它只作用于自己造的探针项目；② 清空回收站前没先确认里面只有自己的条目
+- **教训**：`~/.claude/projects/` 下的会话转录是**不可再生**的历史数据 —— 没有任何备份兜底。拿它做实验等于拿用户资产做实验
+- **现在的做法**：`bin/verify-sessions-docker.sh` —— 合成会话数据 + 真 daemon 全关进容器（`alpine:3.20` + 静态 binary），宿主只通过 HTTP 驱动它、断言核对**容器内**的文件状态。42 条断言覆盖列表/脱敏/删除/阈值删/整项目删/恢复/清空/权限/路径白名单
+- **对真实 daemon 只做只读检查**（`GET /api/sessions` 等）——读不坏东西。要跑删除类操作，先 `bin/verify-sessions-docker.sh`
+- **页面上"点了会不会报错"要靠浏览器测**：`bin/verify-console-e2e.sh`（Playwright + node:test，11 条用例，在容器里跑）—— Go 侧单测验 API，**验不到 DOM 事件链**（2026-11-30 的跨设备恢复 bug：API 全绿、页面一点就炸）
+
 ## OpenSpec 工作流
 
 项目使用 OpenSpec 规范驱动开发（`spec-driven` schema），配置文件在 `openspec/config.yaml`。所有功能开发应遵循 OpenSpec 的 proposal → design → specs → tasks 流程。
+
+**MODIFIED requirement 必须是「完整的新版本」，不是「改动的那几行」** —— `openspec archive` 对 MODIFIED 是**整条替换**，不是合并。delta 里没提到的旧段落/旧场景会被**静默吞掉**（2026-11-30 实测：`web-config-console` 的「用户级 Claude 配置文件」那条 7 个场景被吞成 5 个，丢了 3 条）。
+
+**归档后必须 diff 一遍主 spec**：逐条 requirement 比对**场景数**，少了的就是被吞的（补回主 spec **和**归档里的 delta 两处）。
 
 ## CHANGELOG 维护
 

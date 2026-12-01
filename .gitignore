@@ -14,3 +14,6 @@
 
 # 一次性调试探针（本地脚本，不入库）
 /tmpprobe/
+
+# 浏览器 E2E 测试的依赖（internal/web/e2e/package.json 会进仓，node_modules 不进）
+node_modules/

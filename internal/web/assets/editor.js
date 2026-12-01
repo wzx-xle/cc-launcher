@@ -66,7 +66,14 @@
     function validate() {
       if (mode !== 'json') { return null; }
       var v = ta.value.trim();
-      if (v === '') { return null; }
+      /* JSON 模式下**空内容是错的**：JSON 文件必须是一个合法的 JSON 值，
+       * 空串连 JSON 都不是。
+       *
+       * 原来这里直接放行空内容（那是对 markdown 的照顾 —— CLAUDE.md 可以是空
+       * 的），于是前端把空 settings.json 发了出去 → 后端 json.Unmarshal("") 失败
+       * → 400，白跑一趟还只看到一个没头没脑的"保存失败"。
+       */
+      if (v === '') { return '内容不能为空（JSON 文件必须是一个合法的 JSON 值）'; }
       try {
         if (allowComments && window.CCL.jsonc) {
           window.CCL.jsonc.parse(v);

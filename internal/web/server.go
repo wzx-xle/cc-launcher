@@ -1,18 +1,23 @@
 package web
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
-	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"cc-launcher/internal/provider"
 	"cc-launcher/internal/quota"
+	"cc-launcher/internal/sessionindex"
 	"cc-launcher/internal/stats"
+	"cc-launcher/internal/trash"
 )
 
 // Options 配置看板 server。
@@ -37,6 +42,15 @@ type Options struct {
 	BackupDir string
 	// QuotaStore 是额度数据文件（nil = 额度接口返回 503）。
 	QuotaStore *quota.Store
+
+	// ProjectsDir 是 Claude Code 的会话目录（~/.claude/projects）。
+	//
+	// 空 = 不提供会话视图（列表返回空、删除返回 404）。
+	ProjectsDir string
+	// TrashDir 是 ccl 的回收站目录（~/.cc-launcher/trash）。
+	//
+	// 空 = 不提供删除能力（写接口返回 503）。
+	TrashDir string
 }
 
 // Server 是看板的 HTTP handler 集合。
@@ -46,6 +60,11 @@ type Options struct {
 type Server struct {
 	opts  Options
 	token string // 启动时读到的 token（兜底用）
+
+	// sessions 是会话索引器（带缓存）。
+	sessions *sessionindex.Indexer
+	// trashBox 是回收站（删除的会话先进这里，可以恢复）。
+	trashBox *trash.Trash
 }
 
 // NewServer 构造 Server：加载（或首次生成）token。
@@ -54,8 +73,32 @@ func NewServer(opts Options) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Server{opts: opts, token: tok}, nil
+	return &Server{
+		opts:     opts,
+		token:    tok,
+		sessions: sessionindex.New(opts.ProjectsDir),
+		trashBox: trash.New(opts.TrashDir, opts.ProjectsDir),
+	}, nil
 }
+
+// sessionIndex 返回会话索引器（不会为 nil）。
+func (s *Server) sessionIndex() *sessionindex.Indexer {
+	if s.sessions == nil {
+		s.sessions = sessionindex.New(s.opts.ProjectsDir)
+	}
+	return s.sessions
+}
+
+// trash 返回回收站（不会为 nil）。
+func (s *Server) trash() *trash.Trash {
+	if s.trashBox == nil {
+		s.trashBox = trash.New(s.opts.TrashDir, s.opts.ProjectsDir)
+	}
+	return s.trashBox
+}
+
+// trashEnabled 断言回收站可用。
+func (s *Server) trashEnabled() bool { return s.opts.TrashDir != "" }
 
 // Token 返回当前 token（`ccl web` 打印 URL 用）。
 func (s *Server) Token() string { return s.token }
@@ -103,6 +146,19 @@ func (s *Server) now() time.Time {
 //	GET    /api/claude/file/{id}              读文件原文 + etag
 //	PUT    /api/claude/file/{id}              写文件（乐观锁）
 //
+// 会话视图（web-session-console）：
+//
+//	GET    /api/sessions                      列出会话索引（?refresh=1 强制重扫）
+//	DELETE /api/sessions/p/{projectID}/{id}   删单个会话（进回收站）
+//	DELETE /api/sessions/p/{projectID}        删整个项目（进回收站）
+//	POST   /api/sessions/prune                按天数批量删（days ≥ 1）
+//	GET    /api/sessions/trash                列出回收站
+//	POST   /api/sessions/trash/{entry}/restore 恢复一个条目
+//	DELETE /api/sessions/trash                立即清空回收站
+//
+// **会话接口的路由参数是不透明项目 ID，不是目录名** —— 目录名是编码后的绝对
+// 路径（含用户名），由客户端提交等于把绝对路径再漏一次。
+//
 // 写接口额外过 writeGuard（Content-Type + 同源）。
 func (s *Server) Mount(mux *http.ServeMux) {
 	mux.Handle("/ui", s.protect(http.HandlerFunc(s.handleUI), false))
@@ -121,6 +177,14 @@ func (s *Server) Mount(mux *http.ServeMux) {
 	mux.Handle("GET /api/claude/files", s.protect(http.HandlerFunc(s.handleAPIClaudeFiles), true))
 	mux.Handle("GET /api/claude/file/{id}", s.protect(http.HandlerFunc(s.handleAPIClaudeFile), true))
 	mux.Handle("PUT /api/claude/file/{id}", s.protect(writeGuard(http.HandlerFunc(s.handleAPIClaudeFilePut)), true))
+
+	mux.Handle("GET /api/sessions", s.protect(http.HandlerFunc(s.handleAPISessions), true))
+	mux.Handle("DELETE /api/sessions/p/{projectID}/{id}", s.protect(writeGuard(http.HandlerFunc(s.handleAPISessionDelete)), true))
+	mux.Handle("DELETE /api/sessions/p/{projectID}", s.protect(writeGuard(http.HandlerFunc(s.handleAPIProjectDelete)), true))
+	mux.Handle("POST /api/sessions/prune", s.protect(writeGuard(http.HandlerFunc(s.handleAPISessionsPrune)), true))
+	mux.Handle("GET /api/sessions/trash", s.protect(http.HandlerFunc(s.handleAPISessionsTrash), true))
+	mux.Handle("POST /api/sessions/trash/{entry}/restore", s.protect(writeGuard(http.HandlerFunc(s.handleAPISessionsTrashRestore)), true))
+	mux.Handle("DELETE /api/sessions/trash", s.protect(writeGuard(http.HandlerFunc(s.handleAPISessionsTrashEmpty)), true))
 }
 
 // protect 是鉴权中间件。
@@ -652,11 +716,57 @@ func (s *Server) handleAsset(w http.ResponseWriter, r *http.Request) {
 
 // assetVersion 是静态资源的版本号（用于 ?v= query 防缓存）。
 //
-// 取自资源内容的长度——本次改动不引入构建期变量，长度变化即视为版本变化。
+// **对全部 embed 资源算内容哈希**（design.md §D10）。
+//
+// 旧实现只取 assets/app.js 的字节长度 → 只改其它资源（如 sessions.js）时
+// 版本号不变 → 浏览器从缓存拿旧文件 → "改了没生效"。这个坑对 usage.js /
+// providers.js / claude.js / jsonc.js 同样存在。
+//
+// embed 的资源运行时不变 → **算一次即可**（sync.Once）。
+var (
+	assetVersionOnce  sync.Once
+	assetVersionValue string
+)
+
 func assetVersion() string {
-	data, err := assetFS.ReadFile("assets/app.js")
-	if err != nil {
-		return "0"
+	assetVersionOnce.Do(func() {
+		assetVersionValue = assetVersionOf(assetFS)
+	})
+	return assetVersionValue
+}
+
+// assetVersionOf 对 fsys 里的全部文件算内容哈希，取前 8 位十六进制。
+//
+// **文件名也进哈希**：新增/删除资源同样要 bump 版本（不然页面引用了新文件、
+// 旧页面还拿着旧版本号）。
+//
+// 遍历顺序固定（自己排一遍）——同样的内容必须算出同样的版本号。
+//
+// 抽成独立函数是为了可测：embed 的资源运行时不可变，没法在测试里改真文件。
+func assetVersionOf(fsys fs.FS) string {
+	var files []string
+	_ = fs.WalkDir(fsys, ".", func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil // 读不到就跳过
+		}
+		if d.IsDir() {
+			return nil
+		}
+		files = append(files, path)
+		return nil
+	})
+	sort.Strings(files)
+
+	h := sha256.New()
+	for _, name := range files {
+		data, err := fs.ReadFile(fsys, name)
+		if err != nil {
+			continue
+		}
+		h.Write([]byte(name))
+		h.Write([]byte{0})
+		h.Write(data)
+		h.Write([]byte{0})
 	}
-	return strconv.Itoa(len(data))
+	return hex.EncodeToString(h.Sum(nil))[:8]
 }

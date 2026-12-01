@@ -17,8 +17,8 @@ func (e *consoleEnv) clientWithCookie(t *testing.T) *http.Client {
 	return &http.Client{Jar: jar}
 }
 
-// TestUI_ServesShellWithThreeViews 断言 /ui 是"外壳 + 三视图"结构。
-func TestUI_ServesShellWithThreeViews(t *testing.T) {
+// TestUI_ServesShellWithFourViews 断言 /ui 是"外壳 + 四视图"结构。
+func TestUI_ServesShellWithFourViews(t *testing.T) {
 	e := newConsoleServer(t)
 	client := e.clientWithCookie(t)
 
@@ -34,14 +34,14 @@ func TestUI_ServesShellWithThreeViews(t *testing.T) {
 	n, _ := resp.Body.Read(body)
 	html := string(body[:n])
 
-	// 顶栏三个主入口
-	for _, v := range []string{`data-view="usage"`, `data-view="providers"`, `data-view="claude"`} {
+	// 顶栏四个主入口
+	for _, v := range []string{`data-view="usage"`, `data-view="providers"`, `data-view="claude"`, `data-view="sessions"`} {
 		if !strings.Contains(html, v) {
 			t.Errorf("页面应含 %s", v)
 		}
 	}
-	// 三个视图容器
-	for _, id := range []string{`id="view-usage"`, `id="view-providers"`, `id="view-claude"`} {
+	// 四个视图容器
+	for _, id := range []string{`id="view-usage"`, `id="view-providers"`, `id="view-claude"`, `id="view-sessions"`} {
 		if !strings.Contains(html, id) {
 			t.Errorf("页面应含 %s", id)
 		}
@@ -66,7 +66,7 @@ func TestUI_ServesShellWithThreeViews(t *testing.T) {
 		t.Error("页面应含主题开关")
 	}
 	// 脚本引用
-	for _, s := range []string{"usage.js", "highlight.js", "jsonc.js", "editor.js", "providers.js", "claude.js", "app.js"} {
+	for _, s := range []string{"usage.js", "highlight.js", "jsonc.js", "editor.js", "providers.js", "claude.js", "sessions.js", "app.js"} {
 		if !strings.Contains(html, "/ui/"+s) {
 			t.Errorf("页面应引用 /ui/%s", s)
 		}
@@ -98,6 +98,7 @@ func TestAssets_AllServed(t *testing.T) {
 		"usage.js":     "application/javascript",
 		"providers.js": "application/javascript",
 		"claude.js":    "application/javascript",
+		"sessions.js":  "application/javascript",
 		"editor.js":    "application/javascript",
 		"highlight.js": "application/javascript",
 		"jsonc.js":     "application/javascript",

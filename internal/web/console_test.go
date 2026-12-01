@@ -27,6 +27,10 @@ type consoleEnv struct {
 	memoryPath   string
 	store        *quota.Store
 	pm           *provider.Manager
+	// projectsDir 是模拟的 Claude Code 会话目录（~/.claude/projects）。
+	projectsDir string
+	// trashDir 是模拟的回收站目录。
+	trashDir string
 }
 
 // newConsoleServer 造一个带 provider / Claude / 额度的控制台 server。
@@ -44,6 +48,8 @@ func newConsoleServer(t *testing.T) *consoleEnv {
 	memoryPath := filepath.Join(dir, "CLAUDE.md")
 	tokenPath := filepath.Join(dir, TokenFileName)
 	dbPath := filepath.Join(dir, "telemetry.db")
+	projectsDir := filepath.Join(dir, "projects")
+	trashDir := filepath.Join(dir, "trash")
 	makeTestDB(t, dbPath)
 
 	pm := provider.NewManager(providersDir)
@@ -58,6 +64,8 @@ func newConsoleServer(t *testing.T) *consoleEnv {
 		ClaudeMemoryPath:   memoryPath,
 		BackupDir:          backupsDir,
 		QuotaStore:         store,
+		ProjectsDir:        projectsDir,
+		TrashDir:           trashDir,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -76,6 +84,7 @@ func newConsoleServer(t *testing.T) *consoleEnv {
 		providersDir: providersDir, backupsDir: backupsDir,
 		settingsPath: settingsPath, memoryPath: memoryPath,
 		store: store, pm: pm,
+		projectsDir: projectsDir, trashDir: trashDir,
 	}
 }
 
@@ -102,7 +111,13 @@ func (e *consoleEnv) do(t *testing.T, method, path string, body any, headers map
 		}
 		rdr = bytes.NewReader(data)
 	}
-	req, err := http.NewRequest(method, e.ts.URL+path+"?token="+e.token, rdr)
+	// token 拼在 query 里（鉴权走「URL 带 token → 换 cookie」）。
+	// path 自带 query 时要用 & 接上——否则 "?a=1?token=x" 会让 token 解析不出来。
+	sep := "?"
+	if strings.Contains(path, "?") {
+		sep = "&"
+	}
+	req, err := http.NewRequest(method, e.ts.URL+path+sep+"token="+e.token, rdr)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -8,10 +8,21 @@
 // session records"）：
 //   - 只取顶层 `cwd` 字段；取到即停止解析
 //   - **prompt / message 内容绝不落盘、落库或进内存**——本实现用
-//     json.Decoder 的 token 流逐个跳过非 cwd 的值，不把整条记录反序列化进 map
+//     jsonlscan 的 token 流逐个跳过非 cwd 的值，不把整条记录反序列化进 map
 //   - 目录名是编码后的 cwd，编码规则不唯一（`-` 与路径分隔符歧义），
 //     **禁止**用目录名反推 cwd
 //   - best-effort：文件缺失 / 读不到 / 无 cwd 字段 → 返回空串，不报错
+//
+// # 与 sessionindex 的分工（别把纪律推广错了）
+//
+// 本包的 resolver 是**字段级**读取：它只认顶层 `cwd`，**不看记录的 type**。
+//
+// 而 internal/sessionindex 用的是**记录类型黑名单**（"只有 ai-title 记录才
+// 取 aiTitle"这类规则）——那是**它**的策略，**不适用**于本包：本包的 resolver
+// 必须按原样读 cwd，**任何记录类型**（含 `user` / `assistant`）里出现的
+// cwd 都算数。两侧互相指认，免得后来人把黑名单当通用纪律推广、把 resolver
+// 弄坏（`cwd` 在真实数据里第一条就出现在 `attachment` 记录里——按类型
+// 黑名单过滤会让 cwd **永远取不到**）。
 package sessiondir
 
 import (
@@ -19,6 +30,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"cc-launcher/internal/jsonlscan"
 )
 
 // Resolver 按 session id 反查工作目录。
@@ -104,86 +117,46 @@ func readCwdFromSessionFile(path string) (string, bool) {
 // 返回 (cwd, true, nil) 命中；("", false, nil) 该对象无 cwd 字段；
 // (", false, err) 解析失败或已到 EOF。
 //
-// 关键点：非 cwd 的字段用 token 流**跳过**，不把值反序列化进内存——
-// prompt 内容因此不会驻留在进程里。
+// 关键点：非 cwd 的字段交给 jsonlscan.ScanObject **跳过**，不把值反序列化进
+// 内存——prompt 内容因此不会驻留在进程里。
 func decodeObjectCwd(dec *json.Decoder) (string, bool, error) {
-	tok, err := dec.Token()
+	var field cwdField
+	err := jsonlscan.ScanObject(dec, func(key string) (any, error) {
+		if key != "cwd" {
+			// 不想要的字段 → token 流跳过，**不物化**。
+			return nil, nil
+		}
+		return &field, nil
+	})
 	if err != nil {
 		return "", false, err
 	}
-	delim, ok := tok.(json.Delim)
-	if !ok || delim != '{' {
-		return "", false, errNonObject
+	if !field.valid {
+		return "", false, nil
 	}
-	for dec.More() {
-		keyTok, err := dec.Token()
-		if err != nil {
-			return "", false, err
-		}
-		key, ok := keyTok.(string)
-		if !ok {
-			return "", false, errNonObject
-		}
-		if key == "cwd" {
-			var raw json.RawMessage
-			if err := dec.Decode(&raw); err != nil {
-				return "", false, err
-			}
-			var s string
-			if err := json.Unmarshal(raw, &s); err != nil {
-				// cwd 不是字符串 → 视为无 cwd 字段，继续看下一条记录。
-				continue
-			}
-			return s, true, nil
-		}
-		if err := skipValue(dec); err != nil {
-			return "", false, err
-		}
-	}
-	// 消费结尾的 '}'
-	if _, err := dec.Token(); err != nil {
-		return "", false, err
-	}
-	return "", false, nil
+	return field.value, true, nil
 }
 
-// errNonObject 表示顶层不是 JSON 对象。
-var errNonObject = &nonObjectError{}
-
-type nonObjectError struct{}
-
-func (e *nonObjectError) Error() string { return "顶层不是 JSON 对象" }
-
-// skipValue 跳过 decoder 当前位置的一个 JSON 值（不解码其内容）。
+// cwdField 是 `cwd` 字段的接收器。
 //
-// 用 token 流实现：标量读一个 token 即可；对象 / 数组按嵌套深度读到配对的
-// 闭合符为止——全程不构造任何中间字符串或字节切片。
-func skipValue(dec *json.Decoder) error {
-	tok, err := dec.Token()
-	if err != nil {
+// 为什么不用裸 `*string`：要区分「**没有** cwd 字段」与「cwd 字段在、但类型
+// 不对（不是字符串）」——后者按「没有 cwd」处理（继续看下一条记录）。
+// 裸 `*string` 分不清这两种情况，也分不清「cwd 是空字符串」。
+type cwdField struct {
+	value string
+	valid bool // 字段存在且是字符串
+}
+
+// UnmarshalJSON 把 cwd 的值解出来。
+//
+// 类型不对时返回 json.UnmarshalTypeError —— jsonlscan 会**跳过该字段**、
+// 继续遍历（字段级白名单的语义：只丢这一个字段，不影响同对象里其它字段）。
+func (c *cwdField) UnmarshalJSON(data []byte) error {
+	var s string
+	if err := json.Unmarshal(data, &s); err != nil {
 		return err
 	}
-	delim, ok := tok.(json.Delim)
-	if !ok {
-		return nil // 标量
-	}
-	switch delim {
-	case '{', '[':
-		depth := 1
-		for depth > 0 {
-			t, err := dec.Token()
-			if err != nil {
-				return err
-			}
-			if d, ok := t.(json.Delim); ok {
-				switch d {
-				case '{', '[':
-					depth++
-				case '}', ']':
-					depth--
-				}
-			}
-		}
-	}
+	c.value = s
+	c.valid = true
 	return nil
 }

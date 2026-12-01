@@ -17,6 +17,7 @@
       <button type="button" class="nav-btn" data-view="usage" aria-pressed="true">用量</button>
       <button type="button" class="nav-btn" data-view="providers" aria-pressed="false">提供商</button>
       <button type="button" class="nav-btn" data-view="claude" aria-pressed="false">Claude</button>
+      <button type="button" class="nav-btn" data-view="sessions" aria-pressed="false">会话</button>
     </nav>
     <span style="flex:1"></span>
     <button class="btn ghost" id="theme-toggle" title="切换浅色 / 深色">◐ 主题</button>
@@ -84,6 +85,9 @@
       <!-- Claude 视图：脚本渲染 -->
       <section id="view-claude" class="view" hidden></section>
 
+      <!-- 会话视图：脚本渲染（左栏项目 + 右栏会话表） -->
+      <section id="view-sessions" class="view" hidden></section>
+
     </main>
   </div>
 </div>
@@ -95,6 +99,7 @@
 <script src="/ui/editor.js?v=__ASSET_VERSION__"></script>
 <script src="/ui/providers.js?v=__ASSET_VERSION__"></script>
 <script src="/ui/claude.js?v=__ASSET_VERSION__"></script>
+<script src="/ui/sessions.js?v=__ASSET_VERSION__"></script>
 <script src="/ui/app.js?v=__ASSET_VERSION__"></script>
 </body>
 </html>

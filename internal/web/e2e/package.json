@@ -1,0 +1,9 @@
+{
+  "name": "ccl-console-e2e",
+  "private": true,
+  "type": "module",
+  "description": "控制台的浏览器端到端测试（Playwright）。只在 bin/verify-console-e2e.sh 里跑，不进 go:embed。",
+  "devDependencies": {
+    "playwright-core": "^1.56.0"
+  }
+}
