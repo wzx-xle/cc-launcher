@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - **回收站按项目过滤**：选中某个项目时，它的回收站就显示在那个项目的会话列表下面 —— 删了会话当场就能看到、能恢复，不用翻全局。项目视图只显示该项目的条目（「全部」视图仍是全局的），工具栏的「回收站（N）」计数也跟着按项目算
 
 ### Fixes
+- **会话接口的字段名清单与实现脱节**：主 spec 写着「MUST report … its start time」，字段名清单里却**没有 `start_time`** —— 实现和前端都报了，唯独 spec 没记（`start_time` 是实现阶段后加的，design 与 tasks 都没记这项决策）。根因是**三道防线同时失灵**：spec 是人读的、测试抄的是 spec、而断言**只查「该有的有」**（实现多报一个字段照样绿）。现在：① spec 字段清单补上 `start_time`，并写清它的来源（**第一条带 timestamp 的记录**）/ 格式（RFC 3339）/ 空值（**空串，字段不省略**）；② requirement 里加上「响应不得携带清单以外的字段」，把清单从**描述**升级成**约束**；③ `TestAPISessions_FieldNames` 从单向包含改成**键集恰好相等** —— 多一个少一个都红（已用变异测试验证：字段改名 / 多报一个字段 / 改成 `omitempty` 三种破坏都能被抓住；其中「多报一个字段」旧断言**根本抓不到**）
 - **回收站恢复后，会话的「最后修改」时间被改成了恢复时刻**：跨文件系统恢复走的是**复制**路径，复制出来的是**新文件** → 它的 mtime 是复制时刻 → 一个三个月前的会话恢复后变成"刚刚"。复制时**保留原文件的 mtime**（目录的也要，内容拷完后还原）
 - **点过「回收站」之后，每个项目的会话列表下面都挂着一句「这个项目没有可恢复的条目」**：面板的显示条件里带了个"用户点过回收站"的开关，而这个开关**一旦打开就永远是开的** → 之后每切一个项目都挂一句。改成**当前范围没有条目就不渲染面板**（不占地方、不挂提示），空的时候只在状态行说一句话；**切换筛选时清掉状态行**（上下文变了，上一句提示已经不适用）
 - **会话视图切到某个项目后，标题行还显示全局的会话数**：看着像"筛选没生效"。标题行现在跟着左栏的筛选走 —— 选中项目时显示**项目路径 + 该项目的会话数与体积**
@@ -59,6 +60,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   - 合成数据的时间戳**与文件的 mtime 自洽**（会话从 start 开始、最后活动落在 mtime）—— 否则页面上会出现「开始时间晚于最后修改」这种物理上不可能的组合（2026-11-30 用户指出）
 
 ### OpenSpec
+- **归档 `session-start-time-spec` change**（`openspec/changes/archive/2026-12-01-session-start-time-spec/`）：`web-session-console` spec **改写 1 条**（`the session index reports the stored sessions`）—— 字段名清单补 `start_time`、写清其来源/格式/空值约定、确立「**响应不得携带清单以外的字段**」这条约束，场景 3 → 5。**零运行时改动**（实现本来是对的）；顺带补上归档 change 里缺失的 `timestamp` 决策推导（`timestamp` 为什么进白名单、为什么只取第一条、为什么仍然不要 `cost-state` —— 归档 design 里「startTime 用户没要求」说的是 `cost-state.startTime`，与本字段**不是同一个东西**）
 - **归档 `web-session-console` change**（`openspec/changes/archive/2026-11-30-web-session-console/`）：
   - `web-session-console` spec **新建（+15 条 requirement）** —— 会话视图 / 会话索引 / **字段级白名单**（只读 `cwd`、`ai-title` 的 `aiTitle` 与第一条带 `timestamp` 的记录）/ 路径脱敏 / **不透明项目 ID**（目录名是编码后的绝对路径，含用户名）/ 三种删除粒度 / 回收站（移动·恢复·定期清理·0700 权限）/ **路径白名单**（客户端永远不提供路径）
   - `web-config-console` spec **改名 1 条 + 改写 4 条** —— 三视图 → **四视图**；「用户级 Claude 配置文件」补一句"会话记录可列出与删除、但**不可编辑**"；「写操作的路径白名单」扩到会话端点（并加"**客户端不得提交项目目录名**"）；「写前备份」扩为"**删除即入回收站**"

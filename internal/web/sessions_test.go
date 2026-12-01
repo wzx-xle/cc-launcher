@@ -83,10 +83,18 @@ func TestAPISessions_ListsSessions(t *testing.T) {
 	}
 }
 
-// TestAPISessions_FieldNames 断言响应里的字段名与 spec 一致。
+// TestAPISessions_FieldNames 断言响应里的字段名与 spec 一致 —— **恰好一致**。
 //
-// spec: "The response MUST use the field names `id`, `cwd`, `title`, `size`,
-// `mod_time` and `project`" —— 字段名变了就是 breaking change。
+// spec: "An entry MUST NOT carry any field other than `id`, `cwd`, `title`,
+// `size`, `mod_time`, `start_time` and `project`" —— 字段名变了就是 breaking change。
+//
+// **双向断言**：既查「该有的有」，也查「不该有的没有」。
+//
+// # 为什么必须解析原始 body，不能用 sessionsResponse struct
+//
+// `encoding/json` 把 struct 里没有的字段**静默丢掉** —— 用 struct 断言的话，
+// 实现多报一个字段，测试照样绿。**这正是 `start_time` 那次漏账没被发现的根因**：
+// spec 的字段名清单漏了它、抄 spec 的断言也跟着漏了，而断言是单向的。
 func TestAPISessions_FieldNames(t *testing.T) {
 	e := newConsoleServer(t)
 	e.writeSessionFile(t, projectDirName, "S1", `{"type":"attachment","cwd":"/srv/proj"}`+"\n")
@@ -95,10 +103,120 @@ func TestAPISessions_FieldNames(t *testing.T) {
 	if resp.StatusCode != 200 {
 		t.Fatalf("状态 = %d", resp.StatusCode)
 	}
-	for _, key := range []string{`"id"`, `"cwd"`, `"title"`, `"size"`, `"mod_time"`, `"project"`} {
-		if !strings.Contains(string(body), key) {
-			t.Errorf("响应应含字段 %s：%s", key, body)
+
+	// 白名单 = spec 的字段名清单。顺序固定，错误信息才稳定。
+	want := []string{"id", "cwd", "title", "size", "mod_time", "start_time", "project"}
+	wantSet := make(map[string]bool, len(want))
+	for _, k := range want {
+		wantSet[k] = true
+	}
+
+	// **解析原始 body**（不用 struct —— 见上面的注释）。
+	var out struct {
+		Sessions []map[string]any `json:"sessions"`
+	}
+	if err := json.Unmarshal(body, &out); err != nil {
+		t.Fatalf("响应不是合法 JSON: %v\n%s", err, body)
+	}
+	if len(out.Sessions) == 0 {
+		t.Fatalf("响应里没有会话：%s", body)
+	}
+
+	for i, s := range out.Sessions {
+		got := make(map[string]bool, len(s))
+		for k := range s {
+			got[k] = true
 		}
+		for _, k := range want {
+			if !got[k] {
+				t.Errorf("会话 %d 缺少字段 %q —— spec 说响应必须有 %v", i, k, want)
+			}
+		}
+		for k := range got {
+			if !wantSet[k] {
+				t.Errorf("会话 %d 出现清单外的字段 %q —— spec 说响应只能有 %v", i, k, want)
+			}
+		}
+	}
+}
+
+// TestAPISessions_StartTime 断言 `start_time` 的来源与格式。
+//
+// spec: "The `start_time` field MUST carry the timestamp of the first record of
+// the session that carries a `timestamp` field, and MUST report it in RFC 3339 form."
+//
+// 取的是**第一条带 timestamp 的记录**的时间 —— 不是第一条记录的时间，也不是
+// 文件的 mtime（mtime 会被恢复操作改写，见 trash 的 mtime 保留修复）。
+func TestAPISessions_StartTime(t *testing.T) {
+	e := newConsoleServer(t)
+	// 前两条是无时间戳的元信息记录（实测真实数据里前几条是 `last-prompt` /
+	// `mode` / `permission-mode` 这类），带 timestamp 的在第 3 条。
+	e.writeSessionFile(t, projectDirName, "S1",
+		`{"type":"last-prompt"}`+"\n"+
+			`{"type":"mode","mode":"default"}`+"\n"+
+			`{"type":"attachment","cwd":"/srv/proj","timestamp":"2026-11-20T08:00:00Z"}`+"\n")
+
+	resp, body := e.do(t, http.MethodGet, "/api/sessions", nil, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("状态 = %d", resp.StatusCode)
+	}
+	var out struct {
+		Sessions []map[string]any `json:"sessions"`
+	}
+	if err := json.Unmarshal(body, &out); err != nil {
+		t.Fatalf("响应不是合法 JSON: %v\n%s", err, body)
+	}
+	if len(out.Sessions) != 1 {
+		t.Fatalf("会话数 = %d，期望 1: %s", len(out.Sessions), body)
+	}
+	s := out.Sessions[0]
+
+	st, _ := s["start_time"].(string)
+	if st != "2026-11-20T08:00:00Z" {
+		t.Errorf("start_time = %q，期望 %q（第一条带 timestamp 的记录）", st, "2026-11-20T08:00:00Z")
+	}
+	if _, err := time.Parse(time.RFC3339, st); err != nil {
+		t.Errorf("start_time 不是 RFC 3339: %q", st)
+	}
+	// 开始时间晚于最后修改是物理上不可能的组合。
+	mt, _ := s["mod_time"].(string)
+	t1, err1 := time.Parse(time.RFC3339, st)
+	t2, err2 := time.Parse(time.RFC3339, mt)
+	if err1 == nil && err2 == nil && t1.After(t2) {
+		t.Errorf("start_time %v 晚于 mod_time %v", t1, t2)
+	}
+}
+
+// TestAPISessions_StartTimeEmpty 断言没有 timestamp 的会话：`start_time` 报**空串**，
+// 且**字段存在**（不是省略）。
+//
+// spec: "A session carrying no such record MUST report an empty `start_time`
+// rather than omitting the field, so that the set of fields of an entry never varies."
+func TestAPISessions_StartTimeEmpty(t *testing.T) {
+	e := newConsoleServer(t)
+	e.writeSessionFile(t, projectDirName, "S1", `{"type":"attachment","cwd":"/srv/proj"}`+"\n")
+
+	resp, body := e.do(t, http.MethodGet, "/api/sessions", nil, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("状态 = %d", resp.StatusCode)
+	}
+	var out struct {
+		Sessions []map[string]any `json:"sessions"`
+	}
+	if err := json.Unmarshal(body, &out); err != nil {
+		t.Fatalf("响应不是合法 JSON: %v\n%s", err, body)
+	}
+	if len(out.Sessions) != 1 {
+		t.Fatalf("会话数 = %d，期望 1: %s", len(out.Sessions), body)
+	}
+	s := out.Sessions[0]
+
+	v, ok := s["start_time"]
+	if !ok {
+		t.Fatalf("响应里没有 start_time 字段（应报空串而不是省略）：%s", body)
+	}
+	if v != "" {
+		t.Errorf("start_time = %v，期望空串", v)
 	}
 }
 
