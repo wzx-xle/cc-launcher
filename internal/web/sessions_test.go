@@ -755,3 +755,190 @@ func TestProjectID_StableAcrossRequests(t *testing.T) {
 		t.Errorf("删除项目后其余项目的 ID 变了: %+v → %+v", third, fourth)
 	}
 }
+
+// ---------------------------------------------------------------------------
+// 阈值删除的护栏与预演
+// ---------------------------------------------------------------------------
+
+// TestAPISessionsPrune_RejectsTooManyDays 断言 days 越界 → 400 且**什么都没删**。
+//
+// **这条是护栏，不是格式检查**：`days` 原来没有上限，而 cutoff 的换算
+// `time.Duration(days) * 24 * time.Hour` 在 days 极大时会**运行期静默溢出**
+// （body.Days 是变量，编译期不拦）——实测 days=100000 时 cutoff 落到 1753 年，
+// 于是**一个 POST 删光全部历史会话**。
+//
+// 这里把会删光的几个值都钉住：它们必须被 400 拦下，且会话文件原封不动。
+func TestAPISessionsPrune_RejectsTooManyDays(t *testing.T) {
+	e := newConsoleServer(t)
+	e.writeSessionFile(t, projectDirName, "S1", `{"type":"attachment","cwd":"/a"}`+"\n")
+
+	// 这些值在旧实现下会「删光全部会话」。
+	for _, days := range []int{3651, 100000, 2147483647, 1000000000} {
+		resp, _ := e.do(t, http.MethodPost, "/api/sessions/prune", map[string]int{"days": days}, nil)
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Errorf("days=%d 状态 = %d，期望 400", days, resp.StatusCode)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(e.projectsDir, projectDirName, "S1.jsonl")); err != nil {
+		t.Errorf("不该删任何东西: %v", err)
+	}
+}
+
+// TestAPISessionsPrune_AcceptsMaxDays 断言上界本身是合法的（别把 3650 也拒了）。
+func TestAPISessionsPrune_AcceptsMaxDays(t *testing.T) {
+	e := newConsoleServer(t)
+	e.writeSessionFile(t, projectDirName, "S1", `{"type":"attachment","cwd":"/a"}`+"\n")
+
+	resp, body := e.do(t, http.MethodPost, "/api/sessions/prune", map[string]int{"days": 3650}, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("days=3650 状态 = %d，期望 200，body = %s", resp.StatusCode, body)
+	}
+}
+
+// TestAPISessionsPrune_DryRunDeletesNothing 断言预演**什么都不做**。
+//
+// 预演是只读的 —— 它不许碰回收站、不许删文件、不许写任何东西。
+func TestAPISessionsPrune_DryRunDeletesNothing(t *testing.T) {
+	e := newConsoleServer(t)
+	e.writeSessionFile(t, projectDirName, "old", `{"type":"attachment","cwd":"/a"}`+"\n")
+	e.writeSessionFile(t, projectDirName, "new", `{"type":"attachment","cwd":"/a"}`+"\n")
+
+	oldPath := filepath.Join(e.projectsDir, projectDirName, "old.jsonl")
+	past := time.Now().Add(-30 * 24 * time.Hour)
+	if err := os.Chtimes(oldPath, past, past); err != nil {
+		t.Fatal(err)
+	}
+
+	before := e.getSessions(t, "")
+
+	resp, body := e.do(t, http.MethodPost, "/api/sessions/prune",
+		map[string]any{"days": 7, "dry_run": true}, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("状态 = %d，body = %s", resp.StatusCode, body)
+	}
+	var pv prunePreviewResponse
+	if err := json.Unmarshal(body, &pv); err != nil {
+		t.Fatal(err)
+	}
+	if !pv.DryRun {
+		t.Error("响应里 dry_run 应为 true")
+	}
+	if pv.WouldDelete != 1 {
+		t.Errorf("预演说会删 %d 个，期望 1", pv.WouldDelete)
+	}
+
+	// **一个文件都不许少**。
+	for _, name := range []string{"old.jsonl", "new.jsonl"} {
+		if _, err := os.Stat(filepath.Join(e.projectsDir, projectDirName, name)); err != nil {
+			t.Errorf("预演不该删文件 %s: %v", name, err)
+		}
+	}
+	// 回收站里不该多出条目。
+	_, trashBody := e.do(t, http.MethodGet, "/api/sessions/trash", nil, nil)
+	var trashOut trashResponse
+	if err := json.Unmarshal(trashBody, &trashOut); err != nil {
+		t.Fatal(err)
+	}
+	if trashOut.Count != 0 {
+		t.Errorf("预演不该动回收站，条目数 = %d", trashOut.Count)
+	}
+	// 列表结果不该变。
+	after := e.getSessions(t, "")
+	if len(before.Sessions) != len(after.Sessions) {
+		t.Errorf("预演不该改变列表：%d → %d", len(before.Sessions), len(after.Sessions))
+	}
+}
+
+// TestAPISessionsPrune_DryRunMatchesDeletion 断言**预演的那批 == 实际删的那批**。
+//
+// 这是本次的核心性质：预演与删除必须走**同一套计算**（同一个 planPrune），
+// 否则用户看到的数字和实际发生的事就是两回事。
+func TestAPISessionsPrune_DryRunMatchesDeletion(t *testing.T) {
+	e := newConsoleServer(t)
+	for _, id := range []string{"old1", "old2"} {
+		e.writeSessionFile(t, projectDirName, id, `{"type":"attachment","cwd":"/a"}`+"\n")
+	}
+	e.writeSessionFile(t, projectDirName, "fresh", `{"type":"attachment","cwd":"/a"}`+"\n")
+
+	for _, id := range []string{"old1", "old2"} {
+		p := filepath.Join(e.projectsDir, projectDirName, id+".jsonl")
+		past := time.Now().Add(-30 * 24 * time.Hour)
+		if err := os.Chtimes(p, past, past); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 预演。
+	resp, body := e.do(t, http.MethodPost, "/api/sessions/prune",
+		map[string]any{"days": 7, "dry_run": true}, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("预演状态 = %d，body = %s", resp.StatusCode, body)
+	}
+	var pv prunePreviewResponse
+	if err := json.Unmarshal(body, &pv); err != nil {
+		t.Fatal(err)
+	}
+	if len(pv.Sessions) != 2 {
+		t.Fatalf("预演清单有 %d 项，期望 2：%+v", len(pv.Sessions), pv.Sessions)
+	}
+	previewed := map[string]bool{}
+	for _, s := range pv.Sessions {
+		previewed[s.ID] = true
+	}
+
+	// 实际删除。
+	resp2, body2 := e.do(t, http.MethodPost, "/api/sessions/prune", map[string]int{"days": 7}, nil)
+	if resp2.StatusCode != 200 {
+		t.Fatalf("删除状态 = %d，body = %s", resp2.StatusCode, body2)
+	}
+	var pr pruneResponse
+	if err := json.Unmarshal(body2, &pr); err != nil {
+		t.Fatal(err)
+	}
+	if pr.Deleted != pv.WouldDelete {
+		t.Errorf("预演说删 %d 个，实际删了 %d 个 —— 两套计算不一致", pv.WouldDelete, pr.Deleted)
+	}
+	if pr.Bytes != pv.Bytes {
+		t.Errorf("预演说搬 %d 字节，实际搬了 %d 字节", pv.Bytes, pr.Bytes)
+	}
+
+	// 预演清单里的每一个，删除后都不该再存在。
+	after := e.getSessions(t, "")
+	remaining := map[string]bool{}
+	for _, s := range after.Sessions {
+		remaining[s.ID] = true
+	}
+	for id := range previewed {
+		if remaining[id] {
+			t.Errorf("预演说会删 %s，但它还在", id)
+		}
+	}
+	if !remaining["fresh"] {
+		t.Error("不该删那个够新的会话")
+	}
+}
+
+// TestAPISessionsPrune_DryRunNoPathLeak 断言预演清单**不泄露路径**。
+//
+// 预演是新增的对外输出 —— 脱敏口径必须与 GET /api/sessions **完全一致**：
+// cwd 脱敏成 ~/…、project 是不透明 ID、**没有路径字段**。
+func TestAPISessionsPrune_DryRunNoPathLeak(t *testing.T) {
+	e := newConsoleServer(t)
+	e.writeSessionFile(t, projectDirName, "old", `{"type":"attachment","cwd":"/a"}`+"\n")
+	past := time.Now().Add(-30 * 24 * time.Hour)
+	if err := os.Chtimes(filepath.Join(e.projectsDir, projectDirName, "old.jsonl"), past, past); err != nil {
+		t.Fatal(err)
+	}
+
+	resp, body := e.do(t, http.MethodPost, "/api/sessions/prune",
+		map[string]any{"days": 7, "dry_run": true}, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("状态 = %d", resp.StatusCode)
+	}
+	if strings.Contains(string(body), projectDirName) {
+		t.Errorf("预演响应含项目目录名：%s", body)
+	}
+	if strings.Contains(string(body), e.dir) {
+		t.Errorf("预演响应含绝对路径：%s", body)
+	}
+}

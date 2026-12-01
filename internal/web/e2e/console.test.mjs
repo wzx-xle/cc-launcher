@@ -108,6 +108,33 @@ async function count(sel) {
   return (await page.locator(sel).count());
 }
 
+/* PROJECTS_DIR 是会话目录在**宿主**上的路径（容器里是 bind mount）。
+ *
+ * 有了它，测试可以自己造会话数据 —— 不用依赖前面用例留下的状态。
+ * 没设（比如手动跑 node --test）→ 要造数据的用例会跳过。 */
+const PROJECTS_DIR = process.env.PROJECTS_DIR || '';
+
+/* getJSON 拉一个 GET 接口的 JSON。 */
+async function getJSON(p) {
+  const r = await fetch(BASE + p + (p.includes('?') ? '&' : '?') + 'token=' + TOKEN);
+  if (!r.ok) { throw new Error(p + ' → HTTP ' + r.status); }
+  return await r.json();
+}
+
+/* postJSON 发一个 JSON POST。
+ *
+ * **Content-Type 必须带** —— 写操作受同源闸约束（跨源 403、非 JSON 415）。
+ * Origin 不带 → 不拦（curl / 脚本的正常用法）。 */
+async function postJSON(p, body) {
+  const r = await fetch(BASE + p + '?token=' + TOKEN, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body)
+  });
+  if (!r.ok) { throw new Error(p + ' → HTTP ' + r.status + ' ' + (await r.text())); }
+  return await r.json();
+}
+
 /* ------------------------------------------------------------------------ */
 /* 生命周期                                                                 */
 /* ------------------------------------------------------------------------ */
@@ -476,4 +503,70 @@ test('遍历所有视图的所有按钮：点下去都不许报错', async () =>
     }
   }
   assertNoErrors('遍历点击');
+});
+
+/* 阈值删除的**预演 → 确认 → 删除**全链路。
+ *
+ * # 为什么这条用例自己造数据
+ *
+ * 之前的 e2e 对阈值删除**只测了按钮文案**，删除行为本身没测 —— 而「点了会不会
+ * 真的删掉预演说的那批」正是最容易出错的地方（客户端曾经拿本地缓存算一遍，
+ * 服务端自己重扫一遍，两边对不上）。
+ *
+ * 自己造一个「够老」的会话，就不必依赖前面用例留下的状态，也不会被它们影响。
+ * （projects 目录在容器里是 bind mount，宿主写入对 daemon 可见。）
+ */
+test('会话视图：阈值删除先向服务端预演，确认框报的就是预演结果', { skip: !PROJECTS_DIR }, async () => {
+  resetErrors();
+  await gotoView('sessions');
+
+  /* 切回「全部」——
+   *
+   * 切视图**不重置**项目筛选（projectFilter 是视图状态），而**项目视图**下工具栏
+   * 是「删除整个项目」，**没有阈值删除按钮**（连 #prune-days 输入框都没有）。
+   * 前面的用例可能把左栏停在某个项目上 → 不显式切回「全部」就找不到输入框。 */
+  const sideItems = await page.$$('#sidebar .side-item');
+  await click(sideItems[0], '左栏「全部」');
+  await page.waitForTimeout(400);
+
+  /* 造一个 10 天前的会话（days=5 就该命中它）。 */
+  const projDir = '-tmp-e2e-prune';
+  const dir = path.join(PROJECTS_DIR, projDir);
+  fs.mkdirSync(dir, { recursive: true });
+  const id = 'e2e-prune-sess';
+  const file = path.join(dir, id + '.jsonl');
+  fs.writeFileSync(file, JSON.stringify({ type: 'attachment', cwd: '/tmp/e2e-prune' }) + '\n');
+  const old = new Date(Date.now() - 10 * 86400000);
+  fs.utimesSync(file, old, old);
+
+  /* ① 问服务端要预演 —— **服务端才是权威**。 */
+  const pv = await postJSON('/api/sessions/prune', { days: 5, dry_run: true });
+  assert.equal(pv.dry_run, true, '预演响应里 dry_run 应为 true');
+  assert.ok(pv.would_delete >= 1, '预演没报出待删会话');
+  assert.ok(pv.sessions.some((s) => s.id === id), '预演清单里没有我造的那个会话');
+
+  /* ② 预演**不许删任何东西** —— 我造的那个还在。 */
+  const afterPv = await getJSON('/api/sessions');
+  assert.ok(afterPv.sessions.some((s) => s.id === id), '预演不该删会话');
+
+  /* ③ 走 UI：确认框里的数字必须与预演**一致**。 */
+  lastDialog = '';
+  const input = page.locator('#prune-days');
+  await input.fill('5');
+  await page.waitForTimeout(150);
+  await click(page.locator('#view-sessions .toolbar button.btn.danger'), '阈值删除');
+  await page.waitForTimeout(1200);
+
+  assert.ok(lastDialog.length > 0, '阈值删除没有确认框');
+  assert.ok(new RegExp(pv.would_delete + ' 个会话').test(lastDialog),
+    '确认框里的会话数（应为 ' + pv.would_delete + '）与预演不一致：' + lastDialog);
+  assert.ok(/涉及项目/.test(lastDialog), '确认框没报涉及的项目：' + lastDialog);
+
+  /* ④ 实际删掉的，就是预演说的那批 —— 我造的那个必须在回收站里。 */
+  const trash = await getJSON('/api/sessions/trash');
+  assert.ok(trash.entries.some((e) => e.session_id === id), '预演说的会话没进回收站');
+  const gone = await getJSON('/api/sessions');
+  assert.ok(!gone.sessions.some((s) => s.id === id), '老会话还在列表里');
+
+  assertNoErrors('阈值删除（预演 → 确认 → 删除）');
 });

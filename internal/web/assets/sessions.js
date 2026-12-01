@@ -38,6 +38,16 @@
    */
   var renderSeq = 0;
 
+  /* MAX_PRUNE_DAYS 是阈值删除允许的最大天数（10 年）—— 与服务端一致。
+   *
+   * **服务端才是权威**（越界一律 400、什么都不删）；这里只是提前拦一道，
+   * 免得用户填个 100000 天之后才看到一个 400。
+   *
+   * 为什么要有上限：服务端把 days 换算成 cutoff 时会溢出，days 极大时 cutoff
+   * 会落到几千年前 → **一个请求删光全部历史会话**。上限把这条路堵死。
+   */
+  var MAX_PRUNE_DAYS = 3650;
+
   /* ------------------------------------------------------------------ */
   /* 小工具                                                               */
   /* ------------------------------------------------------------------ */
@@ -449,6 +459,7 @@
       var daysInput = el('input');
       daysInput.type = 'number';
       daysInput.min = '1';
+      daysInput.max = String(MAX_PRUNE_DAYS);
       daysInput.value = '30';
       daysInput.className = 'num-input';
       daysInput.id = 'prune-days';
@@ -798,7 +809,12 @@
     });
   }
 
-  /* doPrune 按阈值批量删（先预览再确认）。 */
+  /* doPrune 按阈值批量删 —— **先向服务端预演**，再确认。
+   *
+   * **不在客户端算「会删哪些」**：旧实现拿本地缓存索引 filter 一遍，那个数字
+   * 对服务端行为**零约束力** —— POST 的 body 只有天数，服务端自己重扫、自己
+   * 决定删哪些。预演与删除走服务端**同一套计算** → 看到的数字就是会发生的事。
+   */
   function doPrune() {
     var input = document.getElementById('prune-days');
     var days = parseInt(input && input.value, 10);
@@ -806,21 +822,61 @@
       setStatus('天数必须 ≥ 1。', 'err');
       return;
     }
-    var cutoff = Date.now() - days * 86400000;
-    var hit = state.sessions.filter(function (s) {
+    if (days > MAX_PRUNE_DAYS) {
+      setStatus('天数最多 ' + MAX_PRUNE_DAYS + '。', 'err');
+      return;
+    }
+    window.CCL.api.send('POST', '/api/sessions/prune', { days: days, dry_run: true })
+      .then(function (pv) {
+        var n = pv.would_delete || 0;
+        if (n === 0) {
+          setStatus('没有超过 ' + days + ' 天的会话。', 'ok');
+          return null;
+        }
+        if (!window.confirm(prunePreviewText(days, pv))) { return null; }
+        return pruneDelete(days);
+      })
+      .catch(function (e) { setStatus('阈值删除失败：' + e.message, 'err'); });
+  }
+
+  /* prunePreviewText 用服务端预演结果拼确认框的文字。
+   *
+   * 比旧的「N 个会话（X MB）」多两样**能核对**的东西：涉及哪些项目、最后修改
+   * 时间的跨度 —— 用户要判断的正是「删的是不是我想删的那批」。
+   */
+  function prunePreviewText(days, pv) {
+    var items = pv.sessions || [];
+    var projects = {};
+    var oldest = null;
+    var newest = null;
+    items.forEach(function (s) {
+      projects[s.cwd || s.project] = true;
       var t = Date.parse(s.mod_time);
-      return !isNaN(t) && t < cutoff;
+      if (!isNaN(t)) {
+        if (oldest === null || t < oldest) { oldest = t; }
+        if (newest === null || t > newest) { newest = t; }
+      }
     });
-    if (hit.length === 0) {
-      setStatus('没有超过 ' + days + ' 天的会话。', 'ok');
-      return;
+    var msg = '将删除 ' + days + ' 天前的 ' + (pv.would_delete || 0) + ' 个会话（' +
+      fmtSize(pv.bytes || 0) + '）。';
+    var names = Object.keys(projects);
+    if (names.length) {
+      msg += '\n涉及项目：' + names.join('、');
     }
-    var bytes = totalSize(hit);
-    if (!window.confirm('将删除 ' + days + ' 天前的 ' + hit.length + ' 个会话（' + fmtSize(bytes) +
-      '）。\n\n内容会先进回收站，7 天内可以恢复。\n\n确认删除？')) {
-      return;
+    if (oldest !== null) {
+      msg += '\n最后修改时间：' + fmtWhen(new Date(oldest).toISOString()) + ' ~ ' +
+        fmtWhen(new Date(newest).toISOString());
     }
-    window.CCL.api.send('POST', '/api/sessions/prune', { days: days })
+    if (pv.would_fail) {
+      msg += '\n另有 ' + pv.would_fail + ' 个会话无法处理。';
+    }
+    msg += '\n\n内容会先进回收站，7 天内可以恢复。\n\n确认删除？';
+    return msg;
+  }
+
+  /* pruneDelete 真正执行删除。 */
+  function pruneDelete(days) {
+    return window.CCL.api.send('POST', '/api/sessions/prune', { days: days })
       .then(function (data) {
         var msg = '已删除 ' + (data.deleted || 0) + ' 个会话（' + fmtSize(data.bytes || 0) + '）';
         if (data.failed) { msg += '，失败 ' + data.failed + ' 个'; }

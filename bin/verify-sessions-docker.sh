@@ -283,6 +283,27 @@ assert_contains "被拒的请求没碰文件系统" "$ALIVE" "a2.jsonl"
 head1 "阈值删（POST /api/sessions/prune）"
 CODE=$(api -o /dev/null -w '%{http_code}' -X POST -d '{"days":0}' "$BASE/api/sessions/prune?token=$TOKEN")
 assert_eq "days=0 → 400" "$CODE" "400"
+
+# **护栏：days 越界必须 400**。旧实现没有上限，而 cutoff 的换算
+# `time.Duration(days) * 24 * time.Hour` 在 days 极大时**运行期静默溢出**
+# （body.Days 是变量 → 编译期不拦）—— 实测 days=100000 时 cutoff 落到 1753 年，
+# 于是**一个 POST 删光全部历史会话**。
+for BADDAYS in 3651 100000 2147483647; do
+    CODE=$(api -o /dev/null -w '%{http_code}' -X POST -d "{\"days\":$BADDAYS}" "$BASE/api/sessions/prune?token=$TOKEN")
+    assert_eq "days=$BADDAYS → 400（护栏：防一个请求删光全部）" "$CODE" "400"
+done
+ALIVE=$(docker exec "$CTR" sh -c 'ls /home/test/.claude/projects/-home-test-workspace-alpha/' 2>/dev/null || true)
+assert_contains "被拒的阈值删没碰文件系统" "$ALIVE" "a2.jsonl"
+
+# **预演**：什么都不删 —— 但报出「会删哪些」
+DRY=$(api -X POST -d '{"days":7,"dry_run":true}' "$BASE/api/sessions/prune?token=$TOKEN")
+DRYN=$(printf '%s' "$DRY" | python3 -c 'import json,sys;print(json.load(sys.stdin)["would_delete"])' 2>/dev/null || echo '<解析失败>')
+assert_eq "预演说会删 1 个" "$DRYN" "1"
+DRYLEFT=$(api "$BASE/api/sessions?token=$TOKEN" | python3 -c 'import json,sys;print(len(json.load(sys.stdin)["sessions"]))' 2>/dev/null || echo '<解析失败>')
+assert_eq "预演没删任何东西（还是 2 个）" "$DRYLEFT" "2"
+DRYTRASH=$(api "$BASE/api/sessions/trash?token=$TOKEN" | python3 -c 'import json,sys;print(json.load(sys.stdin)["count"])' 2>/dev/null || echo '<解析失败>')
+assert_eq "预演没往回收站放东西" "$DRYTRASH" "1"
+
 PR=$(api -X POST -d '{"days":7}' "$BASE/api/sessions/prune?token=$TOKEN")
 DELETED=$(printf '%s' "$PR" | python3 -c 'import json,sys;print(json.load(sys.stdin)["deleted"])' 2>/dev/null || echo '<解析失败>')
 assert_eq "days=7 删掉 1 个老会话" "$DELETED" "1"

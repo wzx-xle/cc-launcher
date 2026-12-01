@@ -3,6 +3,7 @@ package web
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -95,6 +96,76 @@ type pruneResponse struct {
 	Failed int `json:"failed"`
 	// Bytes 是搬进回收站的字节数。
 	Bytes int64 `json:"bytes"`
+}
+
+// pruneMaxDays 是阈值删除允许的最大天数（10 年）。
+//
+// **上限不只是防溢出**，更是堵死「一个请求删光全部历史」—— 阈值删除是控制台上
+// 唯一一个没有逐条确认的批量入口。真要清空，逐个项目走「删除整个项目」：那条路
+// 有确认框、会报出连带删掉几个 memory 文件、每一步都可见。
+//
+// 3650 × 24 × 3600 × 1e9 ns = 3.15e17 ns，远小于 int64 上限 9.22e18 → 不会溢出。
+const pruneMaxDays = 3650
+
+// pruneTarget 是待删的一个会话（**服务端内部**，路径绝不进响应）。
+type pruneTarget struct {
+	// Sess 是索引里的会话元数据。
+	Sess sessionindex.Session
+	// RecordPath 是会话记录文件的路径。
+	RecordPath string
+	// CompanionPath 是附属目录的路径。
+	CompanionPath string
+	// Bytes 是「记录文件 + 附属目录」的字节数。
+	Bytes int64
+}
+
+// prunePlan 是一次阈值删除的**计划**。
+type prunePlan struct {
+	// Days 是请求的天数。
+	Days int
+	// Cutoff 是判定「够旧」的界限。
+	Cutoff time.Time
+	// Targets 是待删的会话。
+	Targets []pruneTarget
+	// Failed 是**数得出来但搬不了**的会话数（项目目录反查不到等）。
+	Failed int
+	// Bytes 是待搬走的总字节数。
+	Bytes int64
+}
+
+// prunePreviewResponse 是**预演**（dry_run）的响应体。
+type prunePreviewResponse struct {
+	// DryRun 恒为 true —— 让客户端能确认这是预演、不是结果。
+	DryRun bool `json:"dry_run"`
+	// WouldDelete 是**将会**进回收站的会话数。
+	WouldDelete int `json:"would_delete"`
+	// WouldFail 是**数得出来但搬不了**的会话数。
+	WouldFail int `json:"would_fail"`
+	// Bytes 是**将会**搬走的字节数。
+	Bytes int64 `json:"bytes"`
+	// Sessions 是待删的会话清单。
+	Sessions []prunePreviewItem `json:"sessions"`
+}
+
+// prunePreviewItem 是预演清单里的一个会话。
+//
+// # 脱敏口径与 GET /api/sessions 完全一致
+//
+// cwd 过 [pathutil.Shorten]、project 是不透明 ID、**没有路径字段** —— 预演
+// 清单不能比列表接口多泄露任何东西。
+type prunePreviewItem struct {
+	// ID 是 session id。
+	ID string `json:"id"`
+	// Project 是**不透明**的项目 ID（不是目录名）。
+	Project string `json:"project"`
+	// Cwd 是工作目录（**已脱敏**成 `~/...`）。
+	Cwd string `json:"cwd"`
+	// Title 是标题（没有时为空串）。
+	Title string `json:"title"`
+	// Size 是记录文件的字节数。
+	Size int64 `json:"size"`
+	// ModTime 是最后修改时间（RFC 3339）。
+	ModTime string `json:"mod_time"`
 }
 
 // trashItem 是 GET /api/sessions/trash 里的一个条目。
@@ -400,7 +471,9 @@ func countSessionFiles(projDir string) int {
 // handleAPISessionsPrune 处理 POST /api/sessions/prune：
 // 按天数批量删除（mtime 早于阈值的会话）。
 //
-// `days` 必须 ≥ 1 —— 越界 400、什么都不删。
+// `days` 必须落在 1..pruneMaxDays —— 越界 400、什么都不删。
+//
+// `dry_run: true` → **预演**：算出待删集合并返回，**什么都不删**。
 //
 // **逐个尽力**：单个失败不影响其它，响应同时报删除数与失败数。
 func (s *Server) handleAPISessionsPrune(w http.ResponseWriter, r *http.Request) {
@@ -409,45 +482,102 @@ func (s *Server) handleAPISessionsPrune(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	var body struct {
-		Days int `json:"days"`
+		Days   int  `json:"days"`
+		DryRun bool `json:"dry_run"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "请求体不是合法 JSON: "+err.Error())
 		return
 	}
-	if body.Days < 1 {
-		writeJSONError(w, http.StatusBadRequest, "days 必须 ≥ 1")
+	// **范围校验必须在算 cutoff 之前** —— days 越大越容易溢出，
+	// 而且「一个请求删光全部历史」这条路必须堵死（见 pruneMaxDays）。
+	if body.Days < 1 || body.Days > pruneMaxDays {
+		writeJSONError(w, http.StatusBadRequest,
+			fmt.Sprintf("days 必须在 1 到 %d 之间", pruneMaxDays))
 		return
 	}
 
-	cutoff := time.Now().Add(-time.Duration(body.Days) * 24 * time.Hour)
-	// 强制重扫：阈值删的是"当前"的会话，缓存里的旧 mtime 会误判。
+	plan := s.planPrune(body.Days)
+
+	if body.DryRun {
+		// **预演：什么都不删** —— 不碰回收站、不失效索引缓存、不写任何东西。
+		writeJSON(w, http.StatusOK, s.previewPrune(plan))
+		return
+	}
+
+	resp := s.executePrune(plan)
+	// 内容确实进回收站了 → 这时才让索引失效。
+	// 没删任何东西时索引仍然准确 → 不必失效（多扫一次磁盘而已）。
+	if resp.Deleted > 0 {
+		s.sessionIndex().Invalidate()
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+// planPrune 算出阈值删除的**计划** —— 纯计算，**零副作用**。
+//
+// # 三条禁令（别改）
+//
+//  1. 绝不调 trash.MoveSession（不碰回收站）
+//  2. 绝不调 Indexer.Invalidate（不动索引缓存）
+//  3. 绝不写任何东西
+//
+// 强制重扫（Index(true)）：阈值删的是"当前"的会话，缓存里的旧 mtime 会误判。
+// **预演与实际删除都走这里** → 两者用的是同一份重扫结果、同一套规则。
+func (s *Server) planPrune(days int) prunePlan {
+	// AddDate 是**日历日**（"30 天前" = 30 个日历日），不依赖 int64 纳秒的
+	// 表示范围。
+	//
+	// **但上限校验才是主防线** —— AddDate 本身在 days 极大时同样会绕回
+	// （int64max → 未来、1e9 → 几千年前）。别以为换了写法就安全。
+	cutoff := time.Now().AddDate(0, 0, -days)
 	idx := s.sessionIndex().Index(true)
 
-	resp := pruneResponse{}
+	plan := prunePlan{Days: days, Cutoff: cutoff}
 	for _, sess := range idx.Sessions {
 		if !sess.ModTime.Before(cutoff) {
 			continue
 		}
 		projDir, ok := sessionindex.ResolveProjectDir(s.opts.ProjectsDir, sess.Project)
 		if !ok {
-			resp.Failed++
+			plan.Failed++
 			continue
 		}
 		recordPath := filepath.Join(projDir, sess.ID+".jsonl")
 		companionPath := filepath.Join(projDir, sess.ID)
 		if !withinDir(s.opts.ProjectsDir, recordPath) {
-			resp.Failed++
+			plan.Failed++
 			continue
 		}
+		// 字节数与 MoveSession 报的 Size **同一套算法**（含附属目录）。
+		// DirSize 对不存在的路径返回 0 —— 大部分会话没有附属目录。
+		bytes := trash.DirSize(recordPath) + trash.DirSize(companionPath)
+		plan.Targets = append(plan.Targets, pruneTarget{
+			Sess:          sess,
+			RecordPath:    recordPath,
+			CompanionPath: companionPath,
+			Bytes:         bytes,
+		})
+		plan.Bytes += bytes
+	}
+	return plan
+}
+
+// executePrune 执行计划好的删除。
+//
+// **逐个尽力**：单个搬不成不影响其它。
+func (s *Server) executePrune(plan prunePlan) pruneResponse {
+	resp := pruneResponse{Failed: plan.Failed}
+	for _, t := range plan.Targets {
 		entry, err := s.trash().MoveSession(trash.MoveSpec{
-			Path:      recordPath,
-			Companion: companionPath,
-			SessionID: sess.ID,
-			ProjectID: sess.Project,
-			Title:     sess.Title,
-			StartTime: sess.StartTime,
-			Cwd:       sess.Cwd,
+			Path:      t.RecordPath,
+			Companion: t.CompanionPath,
+			SessionID: t.Sess.ID,
+			ProjectID: t.Sess.Project,
+			Title:     t.Sess.Title,
+			StartTime: t.Sess.StartTime,
+			// **不脱敏**：meta.json 里要存绝对路径（恢复要用），回收站目录是 0700。
+			Cwd: t.Sess.Cwd,
 		})
 		if err != nil {
 			// **逐个尽力**：这个搬不成，下一个照搬。
@@ -457,9 +587,32 @@ func (s *Server) handleAPISessionsPrune(w http.ResponseWriter, r *http.Request) 
 		resp.Deleted++
 		resp.Bytes += entry.Size
 	}
+	return resp
+}
 
-	s.sessionIndex().Invalidate()
-	writeJSON(w, http.StatusOK, resp)
+// previewPrune 把计划转成预演响应。
+//
+// **不报任何路径**：cwd 脱敏、project 是不透明 ID、**没有路径字段**。
+// 预演清单不能比列表接口多泄露任何东西。
+func (s *Server) previewPrune(plan prunePlan) prunePreviewResponse {
+	items := make([]prunePreviewItem, 0, len(plan.Targets))
+	for _, t := range plan.Targets {
+		items = append(items, prunePreviewItem{
+			ID:      t.Sess.ID,
+			Project: t.Sess.Project,
+			Cwd:     pathutil.Shorten(t.Sess.Cwd),
+			Title:   t.Sess.Title,
+			Size:    t.Sess.Size,
+			ModTime: t.Sess.ModTime.Format(time.RFC3339),
+		})
+	}
+	return prunePreviewResponse{
+		DryRun:      true,
+		WouldDelete: len(plan.Targets),
+		WouldFail:   plan.Failed,
+		Bytes:       plan.Bytes,
+		Sessions:    items,
+	}
 }
 
 // handleAPISessionsTrash 处理 GET /api/sessions/trash：列出回收站条目。

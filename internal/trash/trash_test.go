@@ -691,3 +691,40 @@ func TestValidEntryID(t *testing.T) {
 		}
 	}
 }
+
+// TestDirSize 断言字节数算法：只算普通文件、递归、路径不存在时返回 0。
+//
+// **为什么单独测**：字节数有**两个**消费方 —— 回收站条目报的 Size 与预演报的
+// 字节数。两边必须用同一个算法（`DirSize`），否则两个数字对不上。
+func TestDirSize(t *testing.T) {
+	root := t.TempDir()
+
+	// 不存在的路径 → 0（附属目录大部分会话都没有）。
+	if got := DirSize(filepath.Join(root, "nope")); got != 0 {
+		t.Errorf("不存在的路径 DirSize = %d，期望 0", got)
+	}
+
+	// 空目录 → 0。
+	empty := filepath.Join(root, "empty")
+	if err := os.MkdirAll(empty, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := DirSize(empty); got != 0 {
+		t.Errorf("空目录 DirSize = %d，期望 0", got)
+	}
+
+	// 嵌套目录 → 递归求和，且只算普通文件。
+	nested := filepath.Join(root, "nested")
+	if err := os.MkdirAll(filepath.Join(nested, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nested, "a.txt"), make([]byte, 100), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nested, "sub", "b.txt"), make([]byte, 250), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := DirSize(nested); got != 350 {
+		t.Errorf("嵌套目录 DirSize = %d，期望 350（100 + 250）", got)
+	}
+}

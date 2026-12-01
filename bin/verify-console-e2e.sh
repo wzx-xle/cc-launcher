@@ -117,6 +117,7 @@ printf 'daemon 就绪：http://127.0.0.1:%s（token 已取）\n\n' "$PORT"
 
 set +e
 BASE_URL="http://127.0.0.1:$PORT" TOKEN="$TOKEN" CHROMIUM="$CHROMIUM" \
+    PROJECTS_DIR="$DEMO_DIR/.claude/projects" \
     node --test "$E2E_DIR/console.test.mjs"
 RC=$?
 set -e

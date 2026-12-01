@@ -333,7 +333,7 @@ func (t *Trash) MoveSession(spec MoveSpec) (*Entry, error) {
 		Cwd:       spec.Cwd,
 		MTime:     fi.ModTime().Format(time.RFC3339),
 		StartTime: formatTime(spec.StartTime),
-		Size:      dirSize(payloadDir),
+		Size:      DirSize(payloadDir),
 		CreatedAt: createdAt.Format(time.RFC3339),
 	}
 	if err := t.writeMeta(entryDir, meta); err != nil {
@@ -445,7 +445,7 @@ func (t *Trash) MoveProject(spec MoveSpec) (*Entry, error) {
 		Cwd:       spec.Cwd,
 		MTime:     fi.ModTime().Format(time.RFC3339),
 		StartTime: formatTime(spec.StartTime),
-		Size:      dirSize(payloadDir),
+		Size:      DirSize(payloadDir),
 		CreatedAt: createdAt.Format(time.RFC3339),
 	}
 	if err := t.writeMeta(entryDir, meta); err != nil {
@@ -488,7 +488,7 @@ func (t *Trash) List() ([]Entry, error) {
 			// 无效条目（缺 meta.json / meta 坏了）。
 			out = append(out, Entry{
 				ID:        e.Name(),
-				Size:      dirSize(filepath.Join(entryDir, payloadDirName)),
+				Size:      DirSize(filepath.Join(entryDir, payloadDirName)),
 				CreatedAt: created,
 				sortKey:   created,
 				Valid:     false,
@@ -875,8 +875,14 @@ func isExdev(err error) bool {
 	return errors.Is(err, syscall.EXDEV)
 }
 
-// dirSize 递归算目录占用的字节数（只算普通文件）。
-func dirSize(path string) int64 {
+// DirSize 递归算目录占用的字节数（只算普通文件）。
+//
+// **导出**是因为「字节数」这件事必须有**一个**事实来源：回收站条目报的 Size
+// 与预演报的字节数都得用它。两份递归求和实现迟早漂移，届时两个数字对不上 ——
+// 那比不报数字更让人不信任。
+//
+// 路径**不存在**时返回 0（WalkDir 报错即跳过）—— 附属目录大部分会话都没有。
+func DirSize(path string) int64 {
 	var total int64
 	_ = filepath.WalkDir(path, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
