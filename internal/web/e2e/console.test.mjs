@@ -336,6 +336,19 @@ test('会话视图：整项目删除（确认框要报 memory 文件数）', asy
   /* memory 是长期记忆，确认框必须报出**数量** */
   assert.ok(new RegExp(memCount + ' 个 memory 文件').test(lastDialog),
     '确认框没报 memory 文件数（应为 ' + memCount + '）：' + lastDialog);
+
+  /* 回收站里那个**项目条目**的标题列要显示**项目路径**（左栏项目列表里显示的
+   * 那个），不是一句没有信息量的「（整项目）」。 */
+  await gotoView('sessions');
+  await page.waitForTimeout(600);
+  const projRow = page.locator('#sessions-trash tbody tr[data-kind="project"]').first();
+  assert.ok(await projRow.count() > 0, '回收站里没有项目条目');
+  const cells = await projRow.locator('td').allTextContents();
+  const titleText = (cells[1] || '').trim();
+  const projectText = (cells[2] || '').trim();
+  assert.ok(!/^（整项目）$/.test(titleText), '项目条目的标题还是「（整项目）」：' + titleText);
+  assert.ok(titleText.length > 0, '项目条目的标题是空的');
+  assert.equal(projectText, '—', '项目条目的「项目」列应该是「—」（它本身就是项目）：' + projectText);
   assertNoErrors('整项目删除');
 });
 

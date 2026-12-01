@@ -715,14 +715,23 @@
       tr.setAttribute('data-session-id', t.session_id || '');
       /* 与会话表的勾选列同宽的空列（对齐用） */
       tr.appendChild(el('td', 'w-check'));
-      /* 标题：会话的标题（项目条目没有标题 → 标"整项目"） */
+      /* 标题：会话条目标题；**项目条目显示项目路径**（它自己的"名字"）。
+       *
+       * 左栏项目列表里显示的就是这个路径 —— 回收站里也得能一眼认出来，
+       * 而不是一句没有信息量的「（整项目）」。
+       *
+       * 空项目（会话被删光 → 取不到 cwd）退回「（整项目）」，靠 id 列认。 */
       var title = t.title ||
-        (t.kind === 'project' ? '（整项目）' : (t.kind === 'session' ? '—' : '（残缺条目）'));
+        (t.kind === 'project' ? (t.cwd || '（整项目）') : (t.kind === 'session' ? '—' : '（残缺条目）'));
       tr.appendChild(el('td', 'cell-title w-title', title));
       /* 工作目录已由服务端脱敏成 ~/... —— 前端不再处理。
        *
-       * **响应里没有原路径** —— 那是编码后的绝对路径（含用户名）。 */
-      tr.appendChild(el('td', 'cell-project w-project', t.cwd || '—'));
+       * **响应里没有原路径** —— 那是编码后的绝对路径（含用户名）。
+       *
+       * 项目条目**本身就是项目**，不属于任何项目 → 这一列对它是「—」。
+       * （路径已经在标题列里了，两列都填路径等于把同一句话念两遍。） */
+      tr.appendChild(el('td', 'cell-project w-project',
+        t.kind === 'project' ? '—' : (t.cwd || '—')));
       tr.appendChild(el('td', 'num w-size', fmtSize(t.size)));
       tr.appendChild(el('td', 'num w-time', t.start_time ? fmtDateTime(t.start_time) : '—'));
       tr.appendChild(el('td', 'num w-time', t.mod_time ? fmtWhen(t.mod_time) : '—'));
