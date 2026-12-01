@@ -48,6 +48,50 @@
    */
   var MAX_PRUNE_DAYS = 3650;
 
+  /* PROJECT_COL_PX 是「项目」列的**内容**宽度（像素）—— 用来按左栏那套规则
+   * 截断路径。
+   *
+   * **必须与 style.css 的 `.session-table .w-project` 对齐** —— 那里是 210px，
+   * 减去 th/td 的左右 padding（各 10px）= 190px。**改了 CSS 就要改这里。** */
+  var PROJECT_COL_PX = 190;
+
+  /* baseCols 会话表与回收站表的**公共列**。
+   *
+   * **两张表必须用同一套规则** —— 「两处观感统一」要靠**同一条规则**保证，
+   * 不能靠「看起来像」。
+   *
+   * 「项目」列的规则：
+   *   - 选中某个项目时**没有**这一列 —— 条目都来自那一个项目，而标题行已经
+   *     写着它的路径了 → 这一列纯重复
+   *   - 「全部」视图下有这一列，且**排在最前**（左栏是项目列表，项目在第一）
+   *
+   * **不含勾选列** —— 会话表那列装着「全选」复选框，回收站表那列是空的，
+   * 两张表不一样 → 由各自负责。 */
+  function baseCols() {
+    var cols = [];
+    if (!state.projectFilter) {
+      cols.push({ key: 'project', label: '项目', w: 'w-project' });
+    }
+    cols.push({ key: 'title', label: '标题', w: 'w-title' });
+    return cols;
+  }
+
+  /* projectCell 渲染「项目」列的单元格。
+   *
+   * 路径太长时**从开头省**（跟左栏项目列表同一套规则）—— 最后一个路径节点
+   * （项目名）是用户唯一认得出来的东西。CSS 的 text-overflow: ellipsis 只会
+   * **截尾巴**，恰好把项目名截掉。完整路径放 hover 提示。 */
+  function projectCell(cwd) {
+    var td = el('td', 'cell-project w-project');
+    if (cwd) {
+      td.textContent = ellipsisPathToWidth(cwd, PROJECT_COL_PX, uiFont());
+      td.title = cwd;
+    } else {
+      td.textContent = '—';
+    }
+    return td;
+  }
+
   /* ------------------------------------------------------------------ */
   /* 小工具                                                               */
   /* ------------------------------------------------------------------ */
@@ -528,14 +572,16 @@
     thCheck.appendChild(allBox);
     hrow.appendChild(thCheck);
 
-    [
-      { key: 'title', label: '标题', w: 'w-title' },
-      { key: 'project', label: '项目', w: 'w-project' },
+    /* 公共列（勾选 / [项目] / 标题）+ 本表特有的列。
+     *
+     * 「项目」列**排在标题前面**、且**只在「全部」视图下有** —— 规则见
+     * baseCols 的注释（两张表共用同一条）。 */
+    baseCols().concat([
       { key: 'size', label: '体积', num: true, w: 'w-size' },
       { key: null, label: '开始时间', num: true, w: 'w-time' },
       { key: 'mod_time', label: '最后修改', num: true, w: 'w-time' },
       { key: null, label: 'id' }
-    ].forEach(function (col) {
+    ]).forEach(function (col) {
       var th = document.createElement('th');
       /* 数值列的表头也右对齐 —— 否则表头左、数据右，列对不齐 */
       th.className = (col.num ? 'num ' : '') + (col.w || '');
@@ -575,13 +621,13 @@
       tdCheck.appendChild(box);
       tr.appendChild(tdCheck);
 
-      tr.appendChild(el('td', 'cell-title w-title', s.title || '—'));
+      /* 「项目」列显示的是**脱敏后的 cwd**，不是 ID 也不是目录名；
+       * 呈现与左栏项目列表一致（从开头省 + 完整路径进 hover）。 */
+      if (!state.projectFilter) {
+        tr.appendChild(projectCell(projectCwd(s.project)));
+      }
 
-      /* 「项目」列显示的是**脱敏后的 cwd**，不是 ID 也不是目录名。
-       * 同样从开头省略（最后一个路径节点最重要）。 */
-      var cwdCell = el('td', 'cell-project w-project', ellipsisPath(projectCwd(s.project), 40));
-      if (s.project) { cwdCell.title = projectCwd(s.project); }
-      tr.appendChild(cwdCell);
+      tr.appendChild(el('td', 'cell-title w-title', s.title || '—'));
 
       tr.appendChild(el('td', 'num w-size', fmtSize(s.size)));
       tr.appendChild(el('td', 'num w-time', s.start_time ? fmtDateTime(s.start_time) : '—'));
@@ -682,17 +728,26 @@
      *
      * 「开始时间」来自**内容**（会话第一条带 timestamp 的记录），「最后修改」来自
      * **文件系统的 mtime** —— 两者来源不同，删进回收站后都留着。 */
-    [
-      { label: '', w: 'w-check' },
-      { label: '标题', w: 'w-title' },
-      { label: '项目', w: 'w-project' },
+    /* 公共列（勾选 / [项目] / 标题）+ 本表特有的列。
+     *
+     * 回收站表的列**没有排序** → 剥掉 baseCols 里的 key。
+     * 「项目」列的规则与**会话表一致**（同一套规则，见 baseCols）。 */
+    /* 回收站表没有勾选框 → 勾选列是**空的**（只占宽，跟会话表对齐）。
+     *
+     * 列顺序：〔空勾选列〕| [项目] | 标题 | 体积 | … —— 与会话表同构。 */
+    var cols = [{ label: '', w: 'w-check' }];
+    baseCols().forEach(function (c) {
+      cols.push({ label: c.label, w: c.w, num: c.num });
+    });
+    cols.push(
       { label: '体积', num: true, w: 'w-size' },
       { label: '开始时间', num: true, w: 'w-time' },
       { label: '最后修改', num: true, w: 'w-time' },
       { label: 'id' },
       { label: '删除时间', num: true, w: 'w-del' },
       { label: '', w: 'w-act' }
-    ].forEach(function (col) {
+    );
+    cols.forEach(function (col) {
       var th = document.createElement('th');
       th.className = (col.num ? 'num ' : '') + (col.w || '');
       th.textContent = col.label;
@@ -715,23 +770,19 @@
       tr.setAttribute('data-session-id', t.session_id || '');
       /* 与会话表的勾选列同宽的空列（对齐用） */
       tr.appendChild(el('td', 'w-check'));
-      /* 标题：会话条目标题；**项目条目显示项目路径**（它自己的"名字"）。
+      /* 「项目」列：只在「全部」视图下有（规则与会话表一致）。
        *
-       * 左栏项目列表里显示的就是这个路径 —— 回收站里也得能一眼认出来，
-       * 而不是一句没有信息量的「（整项目）」。
+       * 工作目录已由服务端脱敏成 ~/... —— 前端不再处理。响应里**没有原路径**
+       * （那是编码后的绝对路径，含用户名）。 */
+      if (!state.projectFilter) {
+        tr.appendChild(projectCell(t.cwd));
+      }
+      /* 标题：**只有会话条目有标题**。
        *
-       * 空项目（会话被删光 → 取不到 cwd）退回「（整项目）」，靠 id 列认。 */
-      var title = t.title ||
-        (t.kind === 'project' ? (t.cwd || '（整项目）') : (t.kind === 'session' ? '—' : '（残缺条目）'));
+       * 项目条目是"整个项目被删了"——它没有会话标题 → 显示「—」，
+       * 它的名字在「项目」列里（那条路径就是它自己）。 */
+      var title = t.kind === 'session' ? (t.title || '—') : '—';
       tr.appendChild(el('td', 'cell-title w-title', title));
-      /* 工作目录已由服务端脱敏成 ~/... —— 前端不再处理。
-       *
-       * **响应里没有原路径** —— 那是编码后的绝对路径（含用户名）。
-       *
-       * 项目条目**本身就是项目**，不属于任何项目 → 这一列对它是「—」。
-       * （路径已经在标题列里了，两列都填路径等于把同一句话念两遍。） */
-      tr.appendChild(el('td', 'cell-project w-project',
-        t.kind === 'project' ? '—' : (t.cwd || '—')));
       tr.appendChild(el('td', 'num w-size', fmtSize(t.size)));
       tr.appendChild(el('td', 'num w-time', t.start_time ? fmtDateTime(t.start_time) : '—'));
       tr.appendChild(el('td', 'num w-time', t.mod_time ? fmtWhen(t.mod_time) : '—'));

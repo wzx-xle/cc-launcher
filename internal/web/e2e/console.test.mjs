@@ -323,9 +323,15 @@ test('会话视图：整项目删除（确认框要报 memory 文件数）', asy
   assert.ok(idx >= 0, '演示数据里没有带 memory 文件的项目');
   const memCount = api.projects[idx].memory_files;
 
-  /* 左栏第 0 项是「全部」，项目项从第 1 项开始（顺序与 API 一致） */
-  const items = await page.$$('#sidebar .side-item');
-  await click(items[idx + 1], '左栏项目');
+  /* 左栏第 0 项是「全部」，项目项从第 1 项开始（顺序与 API 一致）。
+   *
+   * **先切到「全部」** —— 左栏项目项是 **toggle**（再点一次切回「全部」），
+   * 而用例共享同一个页面，前面的用例可能已把筛选停在某个项目上了。
+   * 不先归位的话，这里点下去可能反而切走。 */
+  await click((await page.$$('#sidebar .side-item'))[0], '左栏「全部」');
+  await page.waitForTimeout(400);
+  await click((await page.$$('#sidebar .side-item'))[idx + 1], '左栏项目');
+  await page.waitForTimeout(400);
 
   /* 捕获确认框的内容（全局 dialog handler 负责 accept，这里只记内容） */
   lastDialog = '';
@@ -337,19 +343,83 @@ test('会话视图：整项目删除（确认框要报 memory 文件数）', asy
   assert.ok(new RegExp(memCount + ' 个 memory 文件').test(lastDialog),
     '确认框没报 memory 文件数（应为 ' + memCount + '）：' + lastDialog);
 
-  /* 回收站里那个**项目条目**的标题列要显示**项目路径**（左栏项目列表里显示的
-   * 那个），不是一句没有信息量的「（整项目）」。 */
+  /* 回收站里那个**项目条目**：标题是「—」（它没有会话标题），路径在「项目」列。 */
   await gotoView('sessions');
   await page.waitForTimeout(600);
   const projRow = page.locator('#sessions-trash tbody tr[data-kind="project"]').first();
   assert.ok(await projRow.count() > 0, '回收站里没有项目条目');
   const cells = await projRow.locator('td').allTextContents();
-  const titleText = (cells[1] || '').trim();
-  const projectText = (cells[2] || '').trim();
-  assert.ok(!/^（整项目）$/.test(titleText), '项目条目的标题还是「（整项目）」：' + titleText);
-  assert.ok(titleText.length > 0, '项目条目的标题是空的');
-  assert.equal(projectText, '—', '项目条目的「项目」列应该是「—」（它本身就是项目）：' + projectText);
+  const projectText = (cells[1] || '').trim();
+  const titleText = (cells[2] || '').trim();
+  assert.ok(projectText.length > 0, '项目条目的「项目」列是空的');
+  assert.equal(titleText, '—', '项目条目的标题应该是「—」：' + titleText);
   assertNoErrors('整项目删除');
+});
+
+/* 「项目」列的规则：**只在「全部」视图下有**，且**排在最前**（左栏是项目列表，
+ * 项目在第一）。选中某个项目时两张表都没有这一列 —— 条目都来自那一个项目，
+ * 而标题行已经写着它的路径了。 */
+test('会话视图：「项目」列只在全部视图出现，且排在最前', async () => {
+  resetErrors();
+  await gotoView('sessions');
+  /* 左栏第 0 项是「全部」，项目项从第 1 项开始。
+   *
+   * **每次都重新取句柄** —— 点一下就重渲染，左栏被重建，之前拿到的句柄就
+   * 脱离 DOM 了（"Element is not attached to the DOM"）。 */
+  await click((await page.$$('#sidebar .side-item'))[0], '左栏「全部」');
+  await page.waitForTimeout(600);
+
+  const head = await page.$$eval(
+    '#view-sessions table:not(.trash-table) thead th',
+    (ths) => ths.map(th => th.textContent.trim()));
+  const i = head.indexOf('项目');
+  assert.ok(i >= 0, '全部视图下会话表没有「项目」列：' + head.join('/'));
+  assert.equal(i, 1, '「项目」列没排在最前（标题之前）：' + head.join('/'));
+
+  /* 切到单个项目 → 这一列应该消失 */
+  await click((await page.$$('#sidebar .side-item'))[1], '左栏项目');
+  await page.waitForTimeout(600);
+  /* 确认真的切到项目视图了（项目项是 toggle，状态可能来自前面的用例） */
+  const sel = await page.$$eval('#sidebar .side-item[aria-selected="true"]',
+    (els) => els.map(e => e.textContent.trim()));
+  assert.ok(sel.length === 1 && !/全部/.test(sel[0]), '没切到项目视图：' + sel.join('/'));
+  const head2 = await page.$$eval(
+    '#view-sessions table:not(.trash-table) thead th',
+    (ths) => ths.map(th => th.textContent.trim()));
+  assert.ok(!head2.includes('项目'), '单项目视图下会话表还有「项目」列：' + head2.join('/'));
+  assert.ok(head2.includes('标题'), '会话表少了「标题」列：' + head2.join('/'));
+  assertNoErrors('会话视图的列');
+});
+
+/* 单项目视图下，**回收站表**也不该有「项目」列（与会话表同一套规则）。 */
+test('回收站：单项目视图下没有「项目」列', async () => {
+  resetErrors();
+  await gotoView('sessions');
+  /* **先切到「全部」**。
+   *
+   * 左栏的项目项是 **toggle**（再点一次就切回「全部」），而 e2e 的用例**共享
+   * 同一个页面** —— 前面的用例可能已经把筛选停在某个项目上了，这时直接点
+   * 项目项反而会把它 toggle 回「全部」。 */
+  await click((await page.$$('#sidebar .side-item'))[0], '左栏「全部」');
+  await page.waitForTimeout(400);
+  await click((await page.$$('#sidebar .side-item'))[1], '左栏项目');
+  await page.waitForTimeout(600);
+  /* 确认真的切到某个项目了（不是「全部」） */
+  const sel = await page.$$eval('#sidebar .side-item[aria-selected="true"]',
+    (els) => els.map(e => e.textContent.trim()));
+  assert.ok(sel.length === 1 && !/全部/.test(sel[0]), '没切到项目视图：' + sel.join('/'));
+
+  /* 删一个会话 → 回收站里才有本项目的条目 */
+  await page.click('#view-sessions tbody input[type="checkbox"]');
+  await page.waitForTimeout(300);
+  await click(page.locator('#view-sessions .sel-bar button', { hasText: '移到回收站' }), '移到回收站');
+  await page.waitForTimeout(1200);
+
+  const trashHead = await page.$$eval('#sessions-trash thead th',
+    (ths) => ths.map(th => th.textContent.trim()));
+  assert.ok(trashHead.length > 0, '回收站表没渲染');
+  assert.ok(!trashHead.includes('项目'), '单项目视图下回收站表还有「项目」列：' + trashHead.join('/'));
+  assertNoErrors('回收站的列');
 });
 
 test('会话视图：回收站入口 → 定位到页面底部 → 恢复 → 清空', async () => {
