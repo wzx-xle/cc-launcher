@@ -20,7 +20,7 @@ import (
 // statsHelp 是 `ccl stats --help` 的输出。
 const statsHelp = `用法: ccl stats [选项]
 
-直接读 ~/.cc-launcher/telemetry.db 显示 token / cost 聚合。
+直接读 ~/.cc-launcher/telemetry.db 显示词元聚合。
 不传 --day 时默认 7 天 detail 明细；传 --day N 则额外打印按时间桶聚合表。
 不需要 daemon 运行中——db 文件已落盘就行。
 

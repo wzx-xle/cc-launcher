@@ -257,12 +257,6 @@ html, body {
   border-radius: 3px;
   flex: none;
 }
-/* 折线系列的图例色标：短线（与图上的标记一致），不是方块 */
-.legend .swatch.line {
-  width: 14px;
-  height: 2px;
-  border-radius: 1px;
-}
 
 /* ---------- 图表容器 ---------- */
 

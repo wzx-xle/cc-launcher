@@ -3,6 +3,7 @@ package web
 import (
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
@@ -633,5 +634,76 @@ func TestAssets_JSSyntaxValid(t *testing.T) {
 	}
 	if checked == 0 {
 		t.Fatal("一个 JS 资源都没检查到 —— embed 列表可能坏了")
+	}
+}
+
+// TestAPIStats_NoCostFields 断言 /api/stats 的响应里**没有任何 cost 字段**。
+//
+// 为什么要有这条：删掉 cost 是有意的产品决策（用的都是第三方模型，Claude Code
+// 按官方定价折算出来的 cost 不准 —— 展示一个自己知道不准的数字，比不展示更
+// 误导）。但"字段没了"这件事**没有任何测试守着**：将来谁把它加回来、或者
+// API 悄悄多报一个 cost_share，都不会有人发现。
+//
+// 同时做**顶层字段清单的双向契约**（多一个少一个都红）—— 会话接口那次就是
+// 单向断言，实现多报了一个字段而没人发现（见 console_test.go 的同名测试）。
+func TestAPIStats_NoCostFields(t *testing.T) {
+	ts, srv, _ := newTestServer(t)
+	jar, _ := newJar()
+	client := &http.Client{Jar: jar}
+	resp, _ := client.Get(ts.URL + "/ui?token=" + srv.Token())
+	resp.Body.Close()
+
+	// 顶层键集必须恰好是清单（多一个少一个都红）
+	wantTop := []string{
+		"window", "since", "group_by", "generated_at",
+		"totals", "sessions", "buckets", "projects", "providers", "models",
+	}
+	raw, err := client.Get(ts.URL + "/api/stats")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Body.Close()
+	var top map[string]any
+	if err := json.NewDecoder(raw.Body).Decode(&top); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]bool{}
+	for k := range top {
+		got[k] = true
+	}
+	for _, k := range wantTop {
+		if !got[k] {
+			t.Errorf("响应缺少字段 %q", k)
+		}
+		delete(got, k)
+	}
+	for k := range got {
+		t.Errorf("响应多了字段 %q——字段名清单是双向契约，多报也算破坏", k)
+	}
+
+	// 嵌套结构里也不许有 cost 字段（totals / sessions[0] / buckets[0] / providers[0]）
+	assertNoCostKey(t, top["totals"], "totals")
+	assertNoCostKey(t, top["sessions"], "sessions")
+	assertNoCostKey(t, top["buckets"], "buckets")
+	assertNoCostKey(t, top["projects"], "projects")
+	assertNoCostKey(t, top["providers"], "providers")
+	assertNoCostKey(t, top["models"], "models")
+}
+
+// assertNoCostKey 断言给定值（对象或数组）里**没有**任何名字含 cost 的键。
+func assertNoCostKey(t *testing.T, v any, where string) {
+	t.Helper()
+	switch x := v.(type) {
+	case map[string]any:
+		for k, val := range x {
+			if strings.Contains(strings.ToLower(k), "cost") {
+				t.Errorf("%s 里不该有 cost 字段 %q", where, k)
+			}
+			assertNoCostKey(t, val, where+"."+k)
+		}
+	case []any:
+		for i, val := range x {
+			assertNoCostKey(t, val, fmt.Sprintf("%s[%d]", where, i))
+		}
 	}
 }

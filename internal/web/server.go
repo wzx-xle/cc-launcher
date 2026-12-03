@@ -303,12 +303,11 @@ type apiResponse struct {
 
 // apiTotals 是窗口内的汇总。
 type apiTotals struct {
-	Input         int64   `json:"input"`
-	Output        int64   `json:"output"`
-	CacheCreation int64   `json:"cache_creation"`
-	CacheRead     int64   `json:"cache_read"`
-	CostUSD       float64 `json:"cost_usd"`
-	Sessions      int     `json:"sessions"`
+	Input         int64 `json:"input"`
+	Output        int64 `json:"output"`
+	CacheCreation int64 `json:"cache_creation"`
+	CacheRead     int64 `json:"cache_read"`
+	Sessions      int   `json:"sessions"`
 }
 
 // apiSession 是明细表的一行（与终端表列一一对应）。
@@ -321,29 +320,25 @@ type apiSession struct {
 	Output        int64     `json:"output"`
 	CacheCreation int64     `json:"cache_creation"`
 	CacheRead     int64     `json:"cache_read"`
-	CostUSD       float64   `json:"cost_usd"`
 }
 
 // apiBucket 是趋势图的一个时间桶。
 type apiBucket struct {
-	Label         string  `json:"label"`
-	BucketISO     string  `json:"bucket_iso"`
-	IsCurrent     bool    `json:"is_current"`
-	Sessions      int64   `json:"sessions"`
-	Input         int64   `json:"input"`
-	Output        int64   `json:"output"`
-	CacheCreation int64   `json:"cache_creation"`
-	CacheRead     int64   `json:"cache_read"`
-	CostUSD       float64 `json:"cost_usd"`
+	Label         string `json:"label"`
+	BucketISO     string `json:"bucket_iso"`
+	IsCurrent     bool   `json:"is_current"`
+	Sessions      int64  `json:"sessions"`
+	Input         int64  `json:"input"`
+	Output        int64  `json:"output"`
+	CacheCreation int64  `json:"cache_creation"`
+	CacheRead     int64  `json:"cache_read"`
 }
 
 // apiShare 是占比表的一项。
 type apiShare struct {
 	Name       string  `json:"name"`
 	Tokens     int64   `json:"tokens"`
-	CostUSD    float64 `json:"cost_usd"`
 	TokenShare float64 `json:"token_share"`
-	CostShare  float64 `json:"cost_share"`
 }
 
 // unknownLabel 是"未知维度"的显示名。
@@ -497,7 +492,6 @@ func (s *Server) handleAPIStats(w http.ResponseWriter, r *http.Request) {
 			Output:        mainRes.Totals.OutputTokens,
 			CacheCreation: mainRes.Totals.CacheCreate,
 			CacheRead:     mainRes.Totals.CacheRead,
-			CostUSD:       mainRes.Totals.CostUSD,
 			Sessions:      int(sessionCount),
 		},
 		Sessions:  toAPISessions(mainRes.Sessions),
@@ -549,7 +543,6 @@ func toAPISessions(rows []stats.SessionStats) []apiSession {
 			Output:        r.OutputTokens,
 			CacheCreation: r.CacheCreate,
 			CacheRead:     r.CacheRead,
-			CostUSD:       r.CostUSD,
 		})
 	}
 	return out
@@ -579,7 +572,6 @@ func toAPIBuckets(rows []stats.BucketRow, win windowSpec) []apiBucket {
 			Output:        r.OutputTokens,
 			CacheCreation: r.CacheCreate,
 			CacheRead:     r.CacheRead,
-			CostUSD:       r.CostUSD,
 		})
 	}
 	if win.hourly {
@@ -618,7 +610,6 @@ func padHourlyBuckets(rows []apiBucket) []apiBucket {
 func sharesFrom(rows []stats.SessionStats, dim string, totals stats.SessionStats) []apiShare {
 	type agg struct {
 		tokens int64
-		cost   float64
 	}
 	byName := map[string]*agg{}
 	for _, r := range rows {
@@ -638,18 +629,14 @@ func sharesFrom(rows []stats.SessionStats, dim string, totals stats.SessionStats
 			byName[name] = a
 		}
 		a.tokens += r.InputTokens + r.OutputTokens + r.CacheCreate + r.CacheRead
-		a.cost += r.CostUSD
 	}
 
 	totalTokens := totals.InputTokens + totals.OutputTokens + totals.CacheCreate + totals.CacheRead
 	out := make([]apiShare, 0, len(byName))
 	for name, a := range byName {
-		s := apiShare{Name: name, Tokens: a.tokens, CostUSD: a.cost}
+		s := apiShare{Name: name, Tokens: a.tokens}
 		if totalTokens > 0 {
 			s.TokenShare = float64(a.tokens) / float64(totalTokens)
-		}
-		if totals.CostUSD > 0 {
-			s.CostShare = a.cost / totals.CostUSD
 		}
 		out = append(out, s)
 	}

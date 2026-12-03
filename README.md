@@ -511,7 +511,7 @@ PowerShell 5.1 的 `>` 走 `Out-File`，默认编码是 **UTF-16LE** → 写出�
 
 ## 用量监控
 
-ccl 在后台启一个轻量 OTel daemon，自动收集每次 Claude Code session 的 token / cost 消耗。
+ccl 在后台启一个轻量 OTel daemon，自动收集每次 Claude Code session 的词元消耗。
 
 ### 数据来源
 
@@ -575,7 +575,7 @@ ccl stats --json --day 7        # JSON 含 bucket_rows / bucket_totals 字段
 - `--day 1` = 今天 24 小时 hourly（`HH:00` label，当前小时末尾加 `*` 标 partial）
 - `--day N`（N≥2）= 最近 N 天 daily（`MM-DD` label）
 
-每桶一行 `BUCKET | SESSIONS | IN | OUT | CACHE_CRE | CACHE_READ | COST_USD | TOTAL_TOKENS`；末列 `TOTAL_TOKENS` 为本桶 token 合计（`humanizeTokens(IN+OUT+CACHE_CRE+CACHE_READ)`，例如 `2.50K` / `150` / `0`）。`--json --day N` 时 JSON 加 `bucket_rows` 数组 + `bucket_totals` 对象，字段都是原始 int64。不传 `--day` 时维持旧 detail-only 行为。
+每桶一行 `BUCKET | SESSIONS | IN | OUT | CACHE_CRE | CACHE_READ | TOTAL`；末列 `TOTAL` 为本桶词元合计（`humanizeTokens(IN+OUT+CACHE_CRE+CACHE_READ)`，例如 `2.50K` / `150` / `0`）。**没有 COST_USD 列** —— 用的都是第三方模型，Claude Code 按官方定价折算出来的 cost 不准，不展示比展示错的好。`--json --day N` 时 JSON 加 `bucket_rows` 数组 + `bucket_totals` 对象，字段都是原始 int64。不传 `--day` 时维持旧 detail-only 行为。
 
 `ccl stats` **不依赖 daemon 正在跑**——它直接打开 `~/.cc-launcher/telemetry.db` 读。db 文件用 SQLite WAL，所以 daemon 写和 ccl stats 读并发安全。
 
@@ -647,7 +647,7 @@ ccl web --host ccl.example.com    # 只收纯主机名或 IPv4（不含端口 / 
 
 首次访问 `/ui?token=...` 会校验 token → 种一个 HttpOnly session cookie → **302 重定向到不带 token 的 `/ui`**（token 不留在地址栏、不进浏览器历史、不随 Referer 泄漏）。之后靠 cookie 访问。
 
-看板本身挂在 daemon 已监听的 **:4318** 上，**不新开端口、不新增进程**——daemon 停了看板就没了（`ccl web` 会自动把 daemon 拉起来）。页面内容：KPI 卡片（各类 token / 总 cost / 会话数）、**用量趋势图**（token 堆叠柱 + cost 折线画在同一个面板，左右各一根轴；悬停柱子即给出该桶的输入 / 输出 / 缓存写入 / 缓存读取 / 总 token / cost / 会话数）、按项目 / 提供商 / 模型的占比、会话明细表；支持窗口切换（24h / 7d / 30d / 90d）、三个维度的筛选（**精确匹配**：项目按项目名、提供商与模型按完整值）、手动刷新与 30s 自动刷新。前端资源内嵌在二进制里（`go:embed`，零 CDN、零前端框架、图表是手写 SVG），离线可用。
+看板本身挂在 daemon 已监听的 **:4318** 上，**不新开端口、不新增进程**——daemon 停了看板就没了（`ccl web` 会自动把 daemon 拉起来）。页面内容：KPI 卡片（总词元 / 输入词元 / 输出词元 / 缓存写入 / 缓存读取 / 会话数）、**用量趋势图**（词元堆叠柱，单轴；悬停柱子即给出该桶的输入 / 输出 / 缓存写入 / 缓存读取 / 总词元 / 会话数）、按项目 / 提供商 / 模型的占比、会话明细表；**页面里没有任何 cost 数字**（第三方模型的 cost 折算不准，见上）；支持窗口切换（24h / 7d / 30d / 90d）、三个维度的筛选（**精确匹配**：项目按项目名、提供商与模型按完整值）、手动刷新与 30s 自动刷新。前端资源内嵌在二进制里（`go:embed`，零 CDN、零前端框架、图表是手写 SVG），离线可用。
 
 **鉴权与安全**：
 
@@ -687,7 +687,7 @@ ccl  # 此时 ccl 不会 fork daemon（决策：远程 endpoint 不拉本地 dae
 
 - daemon **不解析 logs / traces 的内容**——`/v1/logs` `/v1/traces` 仅回 HTTP 200，不持久也不转发
 - 本地 SQLite **永远不会**有 prompt / response 文本
-- 仅 metrics（含 token / cost / session 数）入库
+- 仅 metrics（含词元 / cost / session 数）入库 —— cost 仍入库（collector 不动），只是**不展示**
 
 如果你希望 logs 也推到本地 SQLite——ccl 不做，**永远不做**。日志走 fallback 路径时 daemon 也只回 200，不会持久化。
 

@@ -4,7 +4,7 @@ package stats
 //
 // 决策（stats-time-buckets design.md §D1-D6 + stats-session-start-time-fix
 // design Decision 4/5）：
-//   - 两条独立 SQL：sessions 计数 / tokens+cost 求和（避免 LEFT JOIN + NULL 行失真）
+//   - 两条独立 SQL：sessions 计数 / 词元求和（避免 LEFT JOIN + NULL 行失真）
 //   - **归桶键分工**（不是双 key 策略）：sessionsCount 用 s.started_at（"该时段
 //     开始了多少个 session"）；tokensSum 用 m.captured_at（"该时段消耗了多少
 //     token"，hourly 与 daily 统一）。两者字符串 key 形式都是 "HH:00" /
@@ -34,18 +34,17 @@ import (
 //   - BucketISO：JSON `bucket_iso`；"YYYY-MM-DD" 或 "YYYY-MM-DDTHH:00:05"(本地)
 //   - BucketUnixMs：JSON `bucket_unix_ms`；该桶起点（本地时区）的 UTC 毫秒
 //   - IsCurrent：JSON `is_current,omitempty`；当前小时桶置 true，daily 全 false
-//   - Sessions/InputTokens/.../CostUSD：桶聚合值；空 db / 缺失桶 = 0
+//   - Sessions/InputTokens/...：桶聚合值；空 db / 缺失桶 = 0
 type BucketRow struct {
-	Label        string  `json:"bucket,omitempty"`
-	BucketISO    string  `json:"bucket_iso"`
-	BucketUnixMs int64   `json:"bucket_unix_ms"`
-	IsCurrent    bool    `json:"is_current,omitempty"`
-	Sessions     int64   `json:"sessions"`
-	InputTokens  int64   `json:"input_tokens"`
-	OutputTokens int64   `json:"output_tokens"`
-	CacheCreate  int64   `json:"cache_creation_tokens"`
-	CacheRead    int64   `json:"cache_read_tokens"`
-	CostUSD      float64 `json:"cost_usd"`
+	Label        string `json:"bucket,omitempty"`
+	BucketISO    string `json:"bucket_iso"`
+	BucketUnixMs int64  `json:"bucket_unix_ms"`
+	IsCurrent    bool   `json:"is_current,omitempty"`
+	Sessions     int64  `json:"sessions"`
+	InputTokens  int64  `json:"input_tokens"`
+	OutputTokens int64  `json:"output_tokens"`
+	CacheCreate  int64  `json:"cache_creation_tokens"`
+	CacheRead    int64  `json:"cache_read_tokens"`
 }
 
 // QueryBucketSummary 返回时间桶聚合结果（per hour / per local calendar day）。
@@ -54,7 +53,7 @@ type BucketRow struct {
 //   - dbPath：SQLite 文件路径；不存在 → ErrNoDatabase 包裹
 //   - kind ∈ {"hour", "day"}；其它值 → 报错
 //   - sinceMs：窗口下界（UnixMilli,本地时区零点）。sessions 计数按
-//     s.started_at >= sinceMs 过滤；tokens+cost 按 m.captured_at >= sinceMs 过滤
+//     s.started_at >= sinceMs 过滤；词元按 m.captured_at >= sinceMs 过滤
 //   - nowFn func() time.Time：nil = fallback time.Now；非 nil = 注入 clock
 //     （测试 / 跨包 deterministic,与 collector.Store.WithClock / stats.Query.Clock
 //     模式对齐,见 spec/stats-query "stats query accepts an optional clock"）
@@ -121,7 +120,6 @@ func queryBucketSummaryAt(dbPath string, kind string, sinceMs int64, now time.Ti
 			r.OutputTokens = t.out
 			r.CacheCreate = t.cre
 			r.CacheRead = t.read
-			r.CostUSD = t.cost
 		}
 		rows = append(rows, r)
 	}
@@ -144,7 +142,6 @@ type sessionsCountMap map[bucketKey]int64
 
 type tokensSum struct {
 	in, out, cre, read int64
-	cost               float64
 }
 type tokensSumMap map[bucketKey]tokensSum
 
@@ -192,7 +189,7 @@ GROUP BY bucket
 //     （LEFT JOIN 退化为 INNER JOIN 语义）
 //
 // 注意与 queryBucketSessionsCount 的区别：sessions 计数仍按 s.started_at 归桶
-// （"该时段开始了多少个 session"），与 token 桶（"该时段消耗了多少 token"）
+// （"该时段开始了多少个 session"），与词元桶（"该时段消耗了多少词元"）
 // 是两个独立的量，各自语义正确，不可混为一谈。
 func queryBucketTokensSum(db *sql.DB, kind string, sinceMs int64, filter Filter) (tokensSumMap, error) {
 	const tsCol = "m.captured_at"
@@ -205,8 +202,7 @@ SELECT %s AS bucket,
     CAST(COALESCE(SUM(CASE WHEN m.name = 'claude_code.token.usage' AND JSON_EXTRACT(m.labels, '$.type') = 'input'          THEN m.value END), 0) AS INTEGER) AS in_tok,
     CAST(COALESCE(SUM(CASE WHEN m.name = 'claude_code.token.usage' AND JSON_EXTRACT(m.labels, '$.type') = 'output'         THEN m.value END), 0) AS INTEGER) AS out_tok,
     CAST(COALESCE(SUM(CASE WHEN m.name = 'claude_code.token.usage' AND JSON_EXTRACT(m.labels, '$.type') = 'cacheCreation' THEN m.value END), 0) AS INTEGER) AS cre_tok,
-    CAST(COALESCE(SUM(CASE WHEN m.name = 'claude_code.token.usage' AND JSON_EXTRACT(m.labels, '$.type') = 'cacheRead'     THEN m.value END), 0) AS INTEGER) AS read_tok,
-    COALESCE(SUM(CASE WHEN m.name = 'claude_code.cost.usage' THEN m.value END), 0.0) AS cost
+    CAST(COALESCE(SUM(CASE WHEN m.name = 'claude_code.token.usage' AND JSON_EXTRACT(m.labels, '$.type') = 'cacheRead'     THEN m.value END), 0) AS INTEGER) AS read_tok
 FROM sessions s
 LEFT JOIN metrics m ON m.session_id = s.id
 %s
@@ -223,7 +219,7 @@ GROUP BY bucket
 	for rows.Next() {
 		var b string
 		var t tokensSum
-		if err := rows.Scan(&b, &t.in, &t.out, &t.cre, &t.read, &t.cost); err != nil {
+		if err := rows.Scan(&b, &t.in, &t.out, &t.cre, &t.read); err != nil {
 			return nil, err
 		}
 		out[b] = t

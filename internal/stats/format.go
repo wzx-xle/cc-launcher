@@ -11,11 +11,13 @@ import (
 // FormatTable 把 Result 渲染成文本表格（人类可读）。
 //
 // 列选择根据 GroupBy 调整：
-//   - "session"     → STARTED | PROJECT | PROVIDER | MODEL | IN | OUT | CACHE_CRE | CACHE_READ | COST
-//   - "project"     → PROJECT | IN | OUT | CACHE_CRE | CACHE_READ | COST
-//   - "provider"    → PROVIDER | IN | OUT | CACHE_CRE | CACHE_READ | COST
-//   - "model"       → MODEL | IN | OUT | CACHE_CRE | CACHE_READ | COST
-//   - "project+provider" → PROJECT | PROVIDER | IN | OUT | CACHE_CRE | CACHE_READ | COST
+//   - "session"     → STARTED | PROJECT | PROVIDER | MODEL | IN | OUT | CACHE_CRE | CACHE_READ
+//   - "project"     → PROJECT | IN | OUT | CACHE_CRE | CACHE_READ
+//   - "provider"    → PROVIDER | IN | OUT | CACHE_CRE | CACHE_READ
+//   - "model"       → MODEL | IN | OUT | CACHE_CRE | CACHE_READ
+//   - "project+provider" → PROJECT | PROVIDER | IN | OUT | CACHE_CRE | CACHE_READ
+//
+// **没有 COST 列**：用的都是第三方模型，报的 cost 折算不准（drop-cost-rename-token §D1）。
 //
 // 末尾追加总计行（TOTAL）。
 func FormatTable(w io.Writer, r *Result) {
@@ -24,7 +26,7 @@ func FormatTable(w io.Writer, r *Result) {
 
 	switch r.GroupBy {
 	case "model":
-		writeTable(tw, []string{"MODEL", "IN", "OUT", "CACHE_CRE", "CACHE_READ", "COST_USD"},
+		writeTable(tw, []string{"MODEL", "IN", "OUT", "CACHE_CRE", "CACHE_READ"},
 			func(s SessionStats) []string {
 				return []string{
 					s.Model,
@@ -32,11 +34,10 @@ func FormatTable(w io.Writer, r *Result) {
 					fmt.Sprintf("%d", s.OutputTokens),
 					fmt.Sprintf("%d", s.CacheCreate),
 					fmt.Sprintf("%d", s.CacheRead),
-					fmt.Sprintf("%.4f", s.CostUSD),
 				}
 			}, r.Sessions, r.Totals)
 	case "project":
-		writeTable(tw, []string{"PROJECT", "IN", "OUT", "CACHE_CRE", "CACHE_READ", "COST_USD"},
+		writeTable(tw, []string{"PROJECT", "IN", "OUT", "CACHE_CRE", "CACHE_READ"},
 			func(s SessionStats) []string {
 				return []string{
 					s.Project,
@@ -44,11 +45,10 @@ func FormatTable(w io.Writer, r *Result) {
 					fmt.Sprintf("%d", s.OutputTokens),
 					fmt.Sprintf("%d", s.CacheCreate),
 					fmt.Sprintf("%d", s.CacheRead),
-					fmt.Sprintf("%.4f", s.CostUSD),
 				}
 			}, r.Sessions, r.Totals)
 	case "provider":
-		writeTable(tw, []string{"PROVIDER", "IN", "OUT", "CACHE_CRE", "CACHE_READ", "COST_USD"},
+		writeTable(tw, []string{"PROVIDER", "IN", "OUT", "CACHE_CRE", "CACHE_READ"},
 			func(s SessionStats) []string {
 				return []string{
 					s.Provider,
@@ -56,11 +56,10 @@ func FormatTable(w io.Writer, r *Result) {
 					fmt.Sprintf("%d", s.OutputTokens),
 					fmt.Sprintf("%d", s.CacheCreate),
 					fmt.Sprintf("%d", s.CacheRead),
-					fmt.Sprintf("%.4f", s.CostUSD),
 				}
 			}, r.Sessions, r.Totals)
 	case "project+provider":
-		writeTable(tw, []string{"PROJECT", "PROVIDER", "IN", "OUT", "CACHE_CRE", "CACHE_READ", "COST_USD"},
+		writeTable(tw, []string{"PROJECT", "PROVIDER", "IN", "OUT", "CACHE_CRE", "CACHE_READ"},
 			func(s SessionStats) []string {
 				return []string{
 					s.Project,
@@ -69,11 +68,10 @@ func FormatTable(w io.Writer, r *Result) {
 					fmt.Sprintf("%d", s.OutputTokens),
 					fmt.Sprintf("%d", s.CacheCreate),
 					fmt.Sprintf("%d", s.CacheRead),
-					fmt.Sprintf("%.4f", s.CostUSD),
 				}
 			}, r.Sessions, r.Totals)
 	default: // "session"
-		writeTable(tw, []string{"STARTED", "PROJECT", "PROVIDER", "MODEL", "IN", "OUT", "CACHE_CRE", "CACHE_READ", "COST_USD"},
+		writeTable(tw, []string{"STARTED", "PROJECT", "PROVIDER", "MODEL", "IN", "OUT", "CACHE_CRE", "CACHE_READ"},
 			func(s SessionStats) []string {
 				// TOTAL 行的 StartedAt 是 nil（sumSessions 不设），首列留空；
 				// 真实 session 行 nil 也按空处理（防御性）。
@@ -90,7 +88,6 @@ func FormatTable(w io.Writer, r *Result) {
 					fmt.Sprintf("%d", s.OutputTokens),
 					fmt.Sprintf("%d", s.CacheCreate),
 					fmt.Sprintf("%d", s.CacheRead),
-					fmt.Sprintf("%.4f", s.CostUSD),
 				}
 			}, r.Sessions, r.Totals)
 	}
@@ -195,11 +192,13 @@ func trimK(v float64) string {
 
 // FormatBucketTable 渲染桶聚合表(决策 stats-time-buckets §1.4):
 //
-//   - 表头:BUCKET | SESSIONS | IN | OUT | CACHE_CRE | CACHE_READ | COST_USD | TOTAL_TOKENS
+//   - 表头:BUCKET | SESSIONS | IN | OUT | CACHE_CRE | CACHE_READ | TOTAL
 //   - hourly 模式(任一行 IsCurrent=true)→ 表头下追加注 "(* = 当前小时,数据仍在累计)"
-//   - 数据行:Label / 数值字段(IN/OUT/CACHE/CRE/READ humanize, cost 用 %.4f) /
-//     TOTAL_TOKENS 列 = humanize(IN+OUT+CACHE_CRE+CACHE_READ)
-//   - TOTAL 行:Label="TOTAL",数值字段 humanize,TOTAL_TOKENS 列同样 humanize 总和
+//   - 数据行:Label / 数值字段(IN/OUT/CACHE/CRE/READ humanize) /
+//     TOTAL 列 = humanize(IN+OUT+CACHE_CRE+CACHE_READ)
+//   - TOTAL 行:Label="TOTAL",数值字段 humanize,TOTAL 列同样 humanize 总和
+//
+// **没有 COST_USD 列**：用的都是第三方模型，报的 cost 折算不准（drop-cost-rename-token §D1）。
 //   - 零值桶天然 humanize 成 "0",不再需要 · / ─ / 柱占位
 //
 // rows 为 nil/空时只打表头(便于调用方处理空数据情形)。
@@ -219,31 +218,29 @@ func FormatBucketTable(w io.Writer, rows []BucketRow, totals *BucketRow) {
 		}
 	}()
 
-	fmt.Fprintln(tw, "BUCKET\tSESSIONS\tIN\tOUT\tCACHE_CRE\tCACHE_READ\tCOST_USD\tTOTAL_TOKENS")
+	fmt.Fprintln(tw, "BUCKET\tSESSIONS\tIN\tOUT\tCACHE_CRE\tCACHE_READ\tTOTAL")
 
 	for _, r := range rows {
 		t := r.InputTokens + r.OutputTokens + r.CacheCreate + r.CacheRead
-		fmt.Fprintf(tw, "%s\t%d\t%s\t%s\t%s\t%s\t%.4f\t%s\n",
+		fmt.Fprintf(tw, "%s\t%d\t%s\t%s\t%s\t%s\t%s\n",
 			r.Label,
 			r.Sessions,
 			humanizeTokens(r.InputTokens),
 			humanizeTokens(r.OutputTokens),
 			humanizeTokens(r.CacheCreate),
 			humanizeTokens(r.CacheRead),
-			r.CostUSD,
 			humanizeTokens(t),
 		)
 	}
 
 	if totals != nil {
 		t := totals.InputTokens + totals.OutputTokens + totals.CacheCreate + totals.CacheRead
-		fmt.Fprintf(tw, "TOTAL\t%d\t%s\t%s\t%s\t%s\t%.4f\t%s\n",
+		fmt.Fprintf(tw, "TOTAL\t%d\t%s\t%s\t%s\t%s\t%s\n",
 			totals.Sessions,
 			humanizeTokens(totals.InputTokens),
 			humanizeTokens(totals.OutputTokens),
 			humanizeTokens(totals.CacheCreate),
 			humanizeTokens(totals.CacheRead),
-			totals.CostUSD,
 			humanizeTokens(t),
 		)
 	}

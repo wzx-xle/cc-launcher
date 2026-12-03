@@ -661,9 +661,9 @@ func TestSmoke_CompletionTopLevel(t *testing.T) {
 //
 // 覆盖 spec scenarios:
 //
-//	(a) --day 7 文本含 7 daily label + TOTAL_TOKENS + TOTAL
+//	(a) --day 7 文本含 7 daily label + TOTAL 列头 + TOTAL 行
 //	(b) --day 1 文本含 24 hourly + partial note + 当前小时 *
-//	(c) --day 缺省 文本不含 TOTAL_TOKENS / BUCKET
+//	(c) --day 缺省 文本不含 BUCKET 桶表
 //	(d) --json --day 7 JSON 含 bucket_rows(7 个)+ bucket_totals + bucket_iso
 //	(e) --json 缺省 JSON 无 bucket_rows / bucket_totals
 //	(f) --since 报 "flag provided but not defined: -since"
@@ -684,7 +684,7 @@ func TestStatsTimeBuckets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// 写 1 个 session @ 17:00（input=100, output=20, cacheRead=5, cost=0.01）
+	// 写 1 个 session @ 17:00（input=100, output=20, cacheRead=5）
 	if err := store.WriteSession(collector.Session{
 		ID: "smoke1", StartedAt: now.Add(-30 * time.Minute),
 		Provider: "anthropic", Cwd: "/tmp/smoke", Model: "claude-opus",
@@ -695,7 +695,6 @@ func TestStatsTimeBuckets(t *testing.T) {
 		{SessionID: "smoke1", Name: "claude_code.token.usage", Value: 100, Labels: map[string]string{"type": "input"}, CapturedAt: now},
 		{SessionID: "smoke1", Name: "claude_code.token.usage", Value: 20, Labels: map[string]string{"type": "output"}, CapturedAt: now},
 		{SessionID: "smoke1", Name: "claude_code.token.usage", Value: 5, Labels: map[string]string{"type": "cacheRead"}, CapturedAt: now},
-		{SessionID: "smoke1", Name: "claude_code.cost.usage", Value: 0.01, CapturedAt: now},
 	}
 	for _, m := range metrics {
 		if err := store.WriteMetric(m); err != nil {
@@ -737,9 +736,18 @@ func TestStatsTimeBuckets(t *testing.T) {
 				t.Errorf("--day 7 output 应含 %q, got:\n%s", d, out)
 			}
 		}
-		// TOTAL_TOKENS 列头 + TOTAL 行
-		if !strings.Contains(out, "TOTAL_TOKENS") {
-			t.Errorf("--day 7 应含 TOTAL_TOKENS 列头, got:\n%s", out)
+		// 表头:BUCKET SESSIONS IN OUT CACHE_CRE CACHE_READ TOTAL（**没有 COST_USD**）
+		//
+		// 断言打在**表头行**上：TOTAL 既是列名也是汇总行的行标签，只看整段
+		// 输出分不清是哪一个 —— 只能看第一行。
+		header := strings.SplitN(out, "\n", 2)[0]
+		for _, want := range []string{"BUCKET", "SESSIONS", "IN", "OUT", "CACHE_CRE", "CACHE_READ", "TOTAL"} {
+			if !strings.Contains(header, want) {
+				t.Errorf("--day 7 表头应含 %q, got:\n%s", want, header)
+			}
+		}
+		if strings.Contains(out, "COST_USD") {
+			t.Errorf("桶表不该有 COST_USD 列（cost 折算不准,已整体删除）, got:\n%s", out)
 		}
 		if !strings.Contains(out, "TOTAL") {
 			t.Errorf("--day 7 应含 TOTAL 行, got:\n%s", out)
@@ -795,8 +803,8 @@ func TestStatsTimeBuckets(t *testing.T) {
 		if runErr != nil {
 			t.Fatalf("runStats (no --day): %v", runErr)
 		}
-		if strings.Contains(out, "TOTAL_TOKENS") || strings.Contains(out, "BUCKET") {
-			t.Errorf("缺省 --day 时不应含 BUCKET/TOTAL_TOKENS 列头, got:\n%s", out)
+		if strings.Contains(out, "BUCKET") || strings.Contains(out, "COST_USD") {
+			t.Errorf("缺省 --day 时不应含桶表列头, got:\n%s", out)
 		}
 	})
 
@@ -943,17 +951,17 @@ func TestStatsTimeBuckets(t *testing.T) {
 
 	t.Run("i_no_bar_glyphs_in_table", func(t *testing.T) {
 		// 决策(stats-bucket-tokens-column-numeric §Decision 1 + §Decision 3):
-		//   TOTAL_TOKENS 列从 20 字符 Unicode 柱改为 humanizeTokens 数字合计。
-		//   spec 改 "TOTAL_TOKENS column shows the humanized per-bucket sum"。
+		//   TOTAL 列从 20 字符 Unicode 柱改为 humanizeTokens 数字合计。
+		//   spec 改 "the TOTAL column shows the humanized per-bucket sum"。
 		//
 		// 本测试覆盖:FormatBucketTable 输出不含任何柱字符 / 半块字符集 /
 		// 占位符 / 横线 separator;data 行 + TOTAL 行末列是 humanize 输出形态;
 		// hourly note 仍保留(* partial 标记不走列内,语义不变)。
 		rows := []stats.BucketRow{
-			{Label: "00:00", Sessions: 1, InputTokens: 100, OutputTokens: 20, CacheRead: 5, CostUSD: 0.01},
-			{Label: "11:00*", IsCurrent: true, Sessions: 2, InputTokens: 1000, OutputTokens: 500, CacheCreate: 50, CacheRead: 200, CostUSD: 1.5},
+			{Label: "00:00", Sessions: 1, InputTokens: 100, OutputTokens: 20, CacheRead: 5},
+			{Label: "11:00*", IsCurrent: true, Sessions: 2, InputTokens: 1000, OutputTokens: 500, CacheCreate: 50, CacheRead: 200},
 		}
-		totals := &stats.BucketRow{Sessions: 3, InputTokens: 1100, OutputTokens: 520, CacheCreate: 50, CacheRead: 205, CostUSD: 1.51}
+		totals := &stats.BucketRow{Sessions: 3, InputTokens: 1100, OutputTokens: 520, CacheCreate: 50, CacheRead: 205}
 		var sb strings.Builder
 		stats.FormatBucketTable(&sb, rows, totals)
 		out := sb.String()
@@ -991,7 +999,7 @@ func TestStatsTimeBuckets(t *testing.T) {
 				continue
 			}
 			fields := strings.Fields(line)
-			if len(fields) < 8 {
+			if len(fields) < 7 {
 				continue
 			}
 			last := fields[len(fields)-1]
@@ -1039,12 +1047,11 @@ func TestStatsTimeBuckets(t *testing.T) {
 		textOut = runStatsCapture(t, func() time.Time { return now }, []string{"--day", "7"})
 		jsonOut := runStatsCapture(t, func() time.Time { return now }, []string{"--json", "--day", "7"})
 
-		// parse text:提取每桶 sessions / input_tokens / output_tokens / cache_create / cache_read / cost_usd
+		// parse text:提取每桶 sessions / input_tokens / output_tokens / cache_create / cache_read
 		type textBucket struct {
 			label              string
 			sessions           int64
 			in, out, cre, read int64
-			cost               float64
 		}
 		var textBuckets []textBucket
 		for _, line := range strings.Split(textOut, "\n") {
@@ -1055,15 +1062,14 @@ func TestStatsTimeBuckets(t *testing.T) {
 				strings.HasPrefix(trim, "(no data") || strings.HasPrefix(trim, "STARTED") {
 				continue
 			}
-			// 数据行:tab-separated,字段顺序:BUCKET SESSIONS IN OUT CACHE_CRE CACHE_READ COST_USD TOTAL_TOKENS
-			// (8 个 field;TOTAL_TOKENS 是新增的 humanize 数字合计列,不参与 numeric 比对)
+			// 数据行:tab-separated,字段顺序:BUCKET SESSIONS IN OUT CACHE_CRE CACHE_READ TOTAL
+			// (7 个 field;TOTAL 是 humanize 数字合计列,不参与 numeric 比对)
 			fields := strings.Fields(line)
-			if len(fields) < 8 {
+			if len(fields) < 7 {
 				continue
 			}
 			// fields[0] = "MM-DD"
 			var sess, in, out, cre, read int64
-			var cost float64
 			if _, err := fmt.Sscanf(fields[1], "%d", &sess); err != nil {
 				continue
 			}
@@ -1079,11 +1085,8 @@ func TestStatsTimeBuckets(t *testing.T) {
 			if _, err := fmt.Sscanf(fields[5], "%d", &read); err != nil {
 				continue
 			}
-			if _, err := fmt.Sscanf(fields[6], "%f", &cost); err != nil {
-				continue
-			}
 			textBuckets = append(textBuckets, textBucket{
-				label: fields[0], sessions: sess, in: in, out: out, cre: cre, read: read, cost: cost,
+				label: fields[0], sessions: sess, in: in, out: out, cre: cre, read: read,
 			})
 		}
 
@@ -1114,9 +1117,6 @@ func TestStatsTimeBuckets(t *testing.T) {
 			}
 			if tb.read != br.CacheRead {
 				t.Errorf("bucket[%d] cache_read_tokens: text=%d, json=%d", i, tb.read, br.CacheRead)
-			}
-			if tb.cost != br.CostUSD {
-				t.Errorf("bucket[%d] cost_usd: text=%f, json=%f", i, tb.cost, br.CostUSD)
 			}
 		}
 	})

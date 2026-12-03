@@ -227,29 +227,29 @@ async function ensureChartVisible() {
   await page.waitForTimeout(400);
 }
 
-test('用量趋势：柱与 cost 线在同一个面板（左右各一根轴）', async () => {
+test('用量趋势：单轴堆叠柱（没有 cost 线、没有右轴）', async () => {
   resetErrors();
   await gotoView('usage');
   await ensureChartVisible();
 
-  /* 轴标题：左 token / 右 cost —— 双轴必须各自说清是谁 */
+  /* 轴标题：只有一根轴，标的是词元 */
   const titles = await page.$$eval('#trend svg text.axis-title', (ts) => ts.map((t) => t.textContent));
-  assert.ok(titles.includes('token'), '趋势图左轴没有标 token：' + titles.join(','));
-  assert.ok(titles.includes('cost'), '趋势图右轴没有标 cost：' + titles.join(','));
+  assert.deepEqual(titles, ['词元'], '趋势图轴标题应只有「词元」：' + titles.join(','));
 
-  /* 一个面板 = 一组网格线 = 左 3 个刻度 + 右 3 个刻度。
-     两个独立面板时左轴会有 6 个刻度、右轴 0 个 —— 这条断言守的就是"合并"。 */
+  /* 单轴 = 左 3 个刻度、**右 0 个**（双轴时右轴有 3 个）。
+     这条断言守的是"没有第二根轴" —— cost 已整体删除。 */
   const anchors = await page.$$eval('#trend svg text.tick', (ts) => ts.map((t) => t.getAttribute('text-anchor')));
   const left = anchors.filter((a) => a === 'end').length;
   const right = anchors.filter((a) => a === 'start').length;
   assert.equal(left, 3, '左轴刻度数不对（应为 3）');
-  assert.equal(right, 3, '右轴刻度数不对（应为 3）');
+  assert.equal(right, 0, '右轴不该有刻度（cost 已删除）');
 
-  /* 图例：4 个 token 系列 + cost（线型色标） */
+  /* 图例：4 个词元系列，**没有 cost** */
   const legend = await text('#legend');
-  for (const want of ['输入', '输出', '缓存写入', '缓存读取', 'cost']) {
+  for (const want of ['输入', '输出', '缓存写入', '缓存读取']) {
     assert.ok(legend.includes(want), '图例里没有 ' + want + '：' + legend);
   }
+  assert.ok(!legend.includes('cost'), '图例里不该有 cost：' + legend);
   assertNoErrors('趋势图渲染');
 });
 
@@ -271,9 +271,11 @@ test('用量趋势：悬停柱子给出该桶的全部明细（不必精确落�
   const tip = page.locator('#tooltip');
   assert.equal(await tip.getAttribute('hidden'), null, '悬停柱子没出 tooltip');
   const txt = await tip.innerText();
-  for (const want of ['输入', '输出', '缓存写入', '缓存读取', '总 token', 'cost', '会话数']) {
+  for (const want of ['输入', '输出', '缓存写入', '缓存读取', '总词元', '会话数']) {
     assert.ok(txt.includes(want), 'tooltip 缺「' + want + '」：' + txt);
   }
+  /* cost 已整体删除：tooltip 里也不该有任何成本数字 */
+  assert.ok(!txt.includes('cost') && !txt.includes('$'), 'tooltip 里不该有 cost：' + txt);
   assertNoErrors('趋势图悬停');
 });
 

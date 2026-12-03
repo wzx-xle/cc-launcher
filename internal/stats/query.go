@@ -145,7 +145,6 @@ type SessionStats struct {
 	OutputTokens int64             `json:"output_tokens"`
 	CacheCreate  int64             `json:"cache_creation_tokens"`
 	CacheRead    int64             `json:"cache_read_tokens"`
-	CostUSD      float64           `json:"cost_usd"`
 	ExtraLabels  map[string]string `json:"extra_labels,omitempty"`
 }
 
@@ -250,7 +249,7 @@ func QueryStats(dbPath string, q Query) (*Result, error) {
 		var startedAtMs int64
 		if err := rows.Scan(
 			&ss.SessionID, &startedAtMs, &provRaw, &cwd, &model,
-			&ss.InputTokens, &ss.OutputTokens, &ss.CacheCreate, &ss.CacheRead, &ss.CostUSD,
+			&ss.InputTokens, &ss.OutputTokens, &ss.CacheCreate, &ss.CacheRead,
 			&labelsJSON,
 		); err != nil {
 			return nil, fmt.Errorf("scan: %w", err)
@@ -317,11 +316,13 @@ func QueryStats(dbPath string, q Query) (*Result, error) {
 // 关键 metric name（Claude Code v2.1.x 实测）：
 //
 //	claude_code.token.usage       labels.type ∈ {input, output, cacheRead, cacheCreation}
-//	claude_code.cost.usage
 //
-// 其它 name 在聚合里被忽略（不算 tokens/cost）。
+// 其它 name 在聚合里被忽略（不算词元）。
 //
-// SQLite 用 CAST(... AS INTEGER) 把 token SUM 转 int64；cost 保留 REAL。
+// **不统计 cost**：用的都是第三方模型，Claude Code 报的 cost 折算不准
+// （drop-cost-rename-token §D1）—— 不准的数字比没有数字更误导。
+//
+// SQLite 用 CAST(... AS INTEGER) 把词元 SUM 转 int64。
 //
 // 过滤全部在 **SQL 层**（web-usage-stats-ui §D8）：project / model / provider
 // 三个子串过滤都进 WHERE，保证 totals == Σ rows（事后过滤聚合行做不到这点）。
@@ -372,7 +373,6 @@ SELECT
     CAST(COALESCE(SUM(CASE WHEN m.name = 'claude_code.token.usage' AND JSON_EXTRACT(m.labels, '$.type') = 'output'         THEN m.value END), 0) AS INTEGER) AS output_tokens,
     CAST(COALESCE(SUM(CASE WHEN m.name = 'claude_code.token.usage' AND JSON_EXTRACT(m.labels, '$.type') = 'cacheCreation' THEN m.value END), 0) AS INTEGER) AS cache_create,
     CAST(COALESCE(SUM(CASE WHEN m.name = 'claude_code.token.usage' AND JSON_EXTRACT(m.labels, '$.type') = 'cacheRead'     THEN m.value END), 0) AS INTEGER) AS cache_read,
-    COALESCE(SUM(CASE WHEN m.name = 'claude_code.cost.usage' THEN m.value END), 0.0) AS cost_usd,
     COALESCE(
         (SELECT m2.labels FROM metrics m2
          WHERE m2.session_id = %s
@@ -436,7 +436,6 @@ func sumSessions(ss []SessionStats) SessionStats {
 		total.OutputTokens += s.OutputTokens
 		total.CacheCreate += s.CacheCreate
 		total.CacheRead += s.CacheRead
-		total.CostUSD += s.CostUSD
 	}
 	return total
 }
@@ -453,7 +452,6 @@ func sumBuckets(rows []BucketRow) BucketRow {
 		total.OutputTokens += b.OutputTokens
 		total.CacheCreate += b.CacheCreate
 		total.CacheRead += b.CacheRead
-		total.CostUSD += b.CostUSD
 	}
 	return total
 }

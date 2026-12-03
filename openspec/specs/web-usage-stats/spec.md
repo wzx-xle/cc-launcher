@@ -97,15 +97,21 @@ The endpoint MUST accept these query parameters:
 
 An unknown `window` or `group` value MUST be rejected with `400`.
 
-The response MUST contain: `window`, `since`, `group_by`, `generated_at`, a `totals` object, a `sessions` array, a `buckets` array, and three share breakdowns (`projects`, `providers` and `models`) each carrying a name, token total, cost total, and the token and cost share of the window.
+The response MUST contain: `window`, `since`, `group_by`, `generated_at`, a `totals` object, a `sessions` array, a `buckets` array, and three share breakdowns (`projects`, `providers` and `models`) each carrying a name, token total, and the token share of the window.
 
 Every filter MUST apply to the `buckets` array as well as to `sessions` and `totals`, because the buckets are rendered as the trend chart beside those rows, and a chart that does not follow the filter the rows follow is misleading. The filter applied to the buckets MUST be the same filter the session rows are subject to.
+
+The response MUST NOT contain any cost figure. The cost carried by the underlying metrics is derived from official model pricing, which does not apply to the third-party models this tool is used with, so such a figure would be wrong rather than approximate; the response therefore carries no cost field at all — neither in `totals`, nor in `sessions`, nor in `buckets`, nor in the share breakdowns.
 
 The filters MUST be exact, not substring matches: a provider filter MUST select the sessions whose provider equals the given value, and MUST NOT also select sessions whose provider merely contains it. The session count reported for the same filter MUST equal the number of rows the session list returns.
 
 The response MUST NOT expose raw metric labels. Metric labels carry host-identifying attributes (a user fingerprint, host architecture, OS version); the endpoint MUST emit an explicit field whitelist and MUST NOT pass through label data.
 
 The endpoint MUST open the database read-only and MUST NOT block the daemon's writes, and MUST NOT require the OTLP ingestion path to be involved.
+
+#### Scenario: the response carries no cost figure
+- **WHEN** a client requests `GET /api/stats`
+- **THEN** no field of the response carries a cost amount or a cost share
 
 #### Scenario: the default window is seven days
 - **WHEN** a client requests `GET /api/stats` with no parameters
@@ -156,7 +162,7 @@ The endpoint MUST open the database read-only and MUST NOT block the daemon's wr
 
 #### Scenario: the provider breakdown is reported
 - **WHEN** a client requests `GET /api/stats` and sessions ran on two distinct providers
-- **THEN** the response's `providers` array holds one entry per provider, each with its token total, cost total and shares
+- **THEN** the response's `providers` array holds one entry per provider, each with its token total and share
 
 #### Scenario: label data is not exposed
 - **WHEN** a client requests `GET /api/stats`
@@ -169,30 +175,32 @@ The endpoint MUST open the database read-only and MUST NOT block the daemon's wr
 ### Requirement: the dashboard page renders the usage overview
 `GET /ui` MUST serve a self-contained HTML page that renders, from the JSON endpoint:
 
-- **KPI cards** — total input tokens, output tokens, cache-creation tokens, cache-read tokens, total cost, and session count for the selected window.
-- **A trend chart** — token consumption over the window's time buckets, split by token type, plus the cost trend over the same buckets. The token bars and the cost line MUST be drawn in **one plot area**: the token bars are scaled to a labelled left axis and the cost line to a labelled right axis. The two scales MUST each carry their own unit-labelled axis, and the cost line MUST be visually distinguishable from the token series (it MUST NOT read as a fifth token category).
-- **Share breakdowns** — the token and cost share per project, per provider and per model.
-- **A session table** — one row per session with its start time, project, provider, model, and the same token and cost columns the terminal table shows.
+- **KPI cards** — total input tokens, output tokens, cache-creation tokens, cache-read tokens, and session count for the selected window.
+- **A trend chart** — token consumption over the window's time buckets, split by token type, drawn as stacked bars against a **single** value axis scaled to the largest bucket's total token count. The chart MUST NOT carry a second axis for another measure.
+- **Share breakdowns** — the token share per project, per provider and per model.
+- **A session table** — one row per session with its start time, project, provider, model, and the same token columns the terminal table shows.
 
 These elements MUST be rendered in the usage view of the console, which is one of the console's three views; the console's structure is specified by `web-config-console`.
 
 The page's assets MUST be embedded in the binary (no network fetch of scripts or stylesheets from the internet). The charts MUST be drawn as inline SVG, with no charting library. The page MUST remain readable on a narrow viewport, with the data tables scrolling horizontally inside their own container rather than widening the page.
 
-The trend chart MUST show, on hover over a bar, the **complete breakdown of that time bucket** — the input, output, cache-creation and cache-read token counts, the bucket's total token count, its cost and its session count — in a single readout. Hovering MUST NOT require the pointer to land on one particular segment of a bar, and hovering the cost line at the same bucket MUST show the same breakdown.
+The trend chart MUST show, on hover over a bar, the **complete breakdown of that time bucket** — the input, output, cache-creation and cache-read token counts, the bucket's total token count and its session count — in a single readout. Hovering MUST NOT require the pointer to land on one particular segment of a bar, and MUST NOT require the pointer to land on the bar itself rather than on the column the bar stands in.
+
+The page MUST NOT display any cost figure. The cost carried by the underlying metrics is derived from official model pricing, which does not apply to the third-party models this tool is used with, so such a figure would be wrong rather than approximate; the page therefore shows no cost anywhere — not as a card, not as a chart series, not as a table column, and not in a hover readout.
 
 The page MUST render a legible empty state when the selected window contains no usage.
 
 #### Scenario: the page renders the KPI cards
 - **WHEN** a client loads the dashboard and the window contains usage
-- **THEN** the page shows the total token counts, the total cost, and the session count for that window
+- **THEN** the page shows the total token counts and the session count for that window
 
 #### Scenario: the page renders the trend chart
 - **WHEN** a client loads the dashboard with the default 7-day window
-- **THEN** the page shows a chart with one bar group per day, each split into the four token types, and a cost trend over the same days drawn in the same plot area
+- **THEN** the page shows a chart with one bar group per day, each split into the four token types, drawn against a single value axis
 
 #### Scenario: hovering a bar shows the whole bucket
 - **WHEN** the user hovers a bar of the trend chart
-- **THEN** a single readout shows that bucket's input, output, cache-creation and cache-read token counts, its total token count, its cost and its session count
+- **THEN** a single readout shows that bucket's input, output, cache-creation and cache-read token counts, its total token count and its session count
 
 #### Scenario: the readout does not depend on which segment is hovered
 - **WHEN** the user hovers a bar at a height where only the cache-read segment is painted
@@ -200,11 +208,15 @@ The page MUST render a legible empty state when the selected window contains no 
 
 #### Scenario: the page renders the session table
 - **WHEN** a client loads the dashboard and sessions exist in the window
-- **THEN** the page shows a table whose columns are the session start time, project, provider, model, the four token counts, and the cost
+- **THEN** the page shows a table whose columns are the session start time, project, provider, model, and the four token counts
 
 #### Scenario: the page renders the provider share
 - **WHEN** a client loads the dashboard and sessions in the window ran on two distinct providers
-- **THEN** the page shows a per-provider token and cost share breakdown alongside the per-project and per-model ones
+- **THEN** the page shows a per-provider token share breakdown alongside the per-project and per-model ones
+
+#### Scenario: the page shows no cost figure
+- **WHEN** a client loads the dashboard
+- **THEN** no cost amount appears on the page — not as a card, a chart series, a table column, or a hover readout
 
 #### Scenario: the page renders an empty state
 - **WHEN** a client loads the dashboard and the selected window contains no usage

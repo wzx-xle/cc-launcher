@@ -28,23 +28,6 @@
     { key: 'cache_read',     label: '缓存读取', color: 'var(--series-4)' }
   ];
 
-  /* cost 折线的颜色：中性墨色（--text-muted，与轴刻度同一档），**不是**第 5 个系列色。
-   *
-   * 为什么不用第 5 个 categorical 色：跑 dataviz 的 validate_palette.js 验过 ——
-   * 既有 4 个系列色里 yellow↔orange 在 all-pairs 下就已经失败（normal ΔE 13.7、
-   * dark CVD ΔE 4.8），而 cost 线与 4 根柱同屏正是 all-pairs 场景；试过 violet /
-   * magenta / red / green 当第 5 色，**全部 FAIL**（violet vs 蓝 ΔE 4.5 deutan）。
-   *
-   * cost 是**另一个量纲**（另一根轴上的另一个度量），不是 token 的第 5 个分量 ——
-   * 用「墨色 + 独立标注的右轴 + 线型（线 vs 填充块）」三重区分，身份不靠颜色
-   * 单独承担。
-   *
-   * 选 --text-muted 而不是 --text-secondary：折线与柱子讲的是同一批桶，它是
-   * **背景里的一条趋势参考**，不该抢柱子的注意力（--text-secondary 那档在
-   * 浅底上是 #52514e，2px 的线很跳）。
-   */
-  var COST_COLOR = 'var(--text-muted)';
-
   var state = {
     window: '7d',
     project: '',
@@ -102,13 +85,6 @@
     if (abs < 1e6) { return trimNum(n / 1e3) + 'K'; }
     if (abs < 1e9) { return trimNum(n / 1e6) + 'M'; }
     return trimNum(n / 1e9) + 'B';
-  }
-
-  function fmtCost(v) {
-    v = Number(v) || 0;
-    if (v === 0) { return '$0'; }
-    if (Math.abs(v) < 0.01) { return '$' + v.toFixed(4); }
-    return '$' + v.toFixed(2);
   }
 
   function fmtPct(v) {
@@ -251,12 +227,11 @@
     host.textContent = '';
     var t = data.totals || {};
     var cards = [
-      { label: '总 token', value: fmtCompact(totalTokens(t)), hero: true },
-      { label: '输入 token', value: fmtCompact(t.input) },
-      { label: '输出 token', value: fmtCompact(t.output) },
+      { label: '总词元', value: fmtCompact(totalTokens(t)), hero: true },
+      { label: '输入词元', value: fmtCompact(t.input) },
+      { label: '输出词元', value: fmtCompact(t.output) },
       { label: '缓存写入', value: fmtCompact(t.cache_creation) },
       { label: '缓存读取', value: fmtCompact(t.cache_read) },
-      { label: '总 cost', value: fmtCost(t.cost_usd) },
       { label: '会话数', value: fmtInt(t.sessions) }
     ];
     cards.forEach(function (c) {
@@ -278,20 +253,13 @@
       item.appendChild(el('span', null, s.label));
       host.appendChild(item);
     });
-    /* cost 折线：线型色标（短线），与图上的标记一致 —— 不是方块 */
-    var citem = el('span', 'item');
-    var csw = el('span', 'swatch line');
-    csw.style.background = COST_COLOR;
-    citem.appendChild(csw);
-    citem.appendChild(el('span', null, 'cost'));
-    host.appendChild(citem);
   }
 
-  /* ---------------- 趋势图（token 堆叠柱 + cost 折线，同一个面板） ------- */
+  /* ---------------- 趋势图（词元堆叠柱，单轴） ----------------------- */
 
   var GAP = 2;            /* 段与段之间的表面缝（px） */
-  var PAD = { l: 62, r: 66, t: 22, b: 26 };
-  var PLOT_H = 230;       /* 绘图区高度（柱与线共用同一段） */
+  var PAD = { l: 62, r: 14, t: 22, b: 26 };
+  var PLOT_H = 230;       /* 绘图区高度 */
 
   function renderTrend(data) {
     var host = $('trend');
@@ -317,68 +285,24 @@
     var center = function (i) { return PAD.l + band * (i + 0.5); };
 
     /* 轴上限 */
-    var maxTok = 0, maxCost = 0;
+    var maxTok = 0;
     buckets.forEach(function (b) {
       var tt = totalTokens(b);
       if (tt > maxTok) { maxTok = tt; }
-      if ((b.cost_usd || 0) > maxCost) { maxCost = b.cost_usd; }
     });
     if (maxTok <= 0) { maxTok = 1; }
-    if (maxCost <= 0) { maxCost = 1; }
 
     var root = svg('svg', {
       width: W, height: H, viewBox: '0 0 ' + W + ' ' + H,
       role: 'img', 'aria-label': '用量趋势图'
     });
 
-    /* --- 网格 + 左轴（token）刻度 --- */
+    /* --- 网格 + 左轴（词元）刻度 --- */
     drawPanel(root, PAD.l, plotTop, plotW, PLOT_H, maxTok, function (v) { return fmtCompact(v); });
-    /* --- 右轴（cost）刻度：与左轴共用同一组网格线，只标数字 --- */
-    drawRightAxis(root, PAD.l + plotW, plotTop, PLOT_H, maxCost);
-    /* --- 轴标题：双轴必须各自说清是谁 --- */
+    /* --- 轴标题：这根轴量的是什么 --- */
     var lt = svg('text', { x: PAD.l - 8, y: PAD.t - 8, 'text-anchor': 'start', class: 'axis-title' });
-    lt.textContent = 'token';
+    lt.textContent = '词元';
     root.appendChild(lt);
-    var rt = svg('text', { x: PAD.l + plotW + 8, y: PAD.t - 8, 'text-anchor': 'end', class: 'axis-title' });
-    rt.textContent = 'cost';
-    root.appendChild(rt);
-
-    /* --- cost 折线：画在柱子**后面**（z 序更低），颜色淡（--text-muted） ---
-     *
-     * 为什么放后面：折线与柱子讲的是同一批桶，叠在上面会让人先读线再读柱，
-     * 而且深墨色的 2px 线在柱子上很跳（"太显眼"）。挪到柱子后面 + 换成
-     * 与轴刻度同一档的淡墨色，它退回成背景里的一条趋势参考。
-     *
-     * 代价：线在**柱子覆盖的地方会被挡住** —— 这是"放后面"的必然结果，
-     * 也正是它退居次要想要的。悬停读数不受影响（柱子的命中区给的是同一份）。
-     *
-     * 表面色 halo 仍然留着：线在柱与柱之间的空隙里压在网格线上，halo 把它
-     * 与网格分开（2px 表面环）。
-     */
-    var pts = buckets.map(function (b, i) {
-      return [center(i), plotBottom - ((b.cost_usd || 0) / maxCost) * PLOT_H];
-    });
-    if (pts.length > 1) {
-      var d = pts.map(function (p, i) {
-        return (i === 0 ? 'M' : 'L') + p[0].toFixed(1) + ' ' + p[1].toFixed(1);
-      }).join(' ');
-      root.appendChild(svg('path', {
-        d: d, fill: 'none', stroke: 'var(--surface-1)', 'stroke-width': 5,
-        'stroke-linejoin': 'round', 'stroke-linecap': 'round', 'pointer-events': 'none'
-      }));
-      root.appendChild(svg('path', {
-        d: d, fill: 'none', stroke: COST_COLOR, 'stroke-width': 2,
-        'stroke-linejoin': 'round', 'stroke-linecap': 'round', 'pointer-events': 'none'
-      }));
-    }
-    /* 末端标记（r>=4 + 2px 表面环）—— 跟线一起退到柱子后面 */
-    if (pts.length) {
-      var last = pts[pts.length - 1];
-      root.appendChild(svg('circle', {
-        cx: last[0], cy: last[1], r: 4.5, fill: COST_COLOR,
-        stroke: 'var(--surface-1)', 'stroke-width': 2, 'pointer-events': 'none'
-      }));
-    }
 
     /* --- 堆叠柱：每根柱一个 <g class="bar">，命中区是整根柱 --- */
     var barGroups = [];
@@ -416,13 +340,12 @@
        * 而缓存读取常常占掉整根柱子的 95%，输入段被压成 2px 的缝，根本点不着。
        * 现在悬停柱子任意位置都给出该桶的**全部**明细。
        *
-       * 命中区宽度取整条 band（比柱子宽）—— 指针不必精确落在柱子上；
-       * 最小高度 12px，避免"值很小 → 柱很矮 → 点不着"。
+       * 命中区是**整条 band**（比柱子宽、覆盖整列）—— 指针不必精确落在柱子上，
+       * 柱很矮时也照样点得着（以前要 12px 最小高度就是因为柱可能很矮）。
        */
-      var hitTop = Math.min(top, plotBottom - 12);
       var hit = svg('rect', {
-        x: center(i) - band / 2, y: hitTop, width: band,
-        height: plotBottom - hitTop, class: 'hit', tabindex: '0'
+        x: center(i) - band / 2, y: plotTop, width: band,
+        height: plotBottom - plotTop, class: 'hit', tabindex: '0'
       });
       hit.addEventListener('pointerenter', function (e) {
         g.classList.add('hot');
@@ -435,23 +358,6 @@
       });
       g.appendChild(hit);
       root.appendChild(g);
-    });
-
-    /* 折线命中点（>=24px 命中区）—— 与柱子给的是**同一份**读数 */
-    buckets.forEach(function (b, i) {
-      var hit = svg('circle', {
-        cx: pts[i][0], cy: pts[i][1], r: 12, fill: 'transparent', class: 'hit', tabindex: '0'
-      });
-      hit.addEventListener('pointerenter', function (e) {
-        if (barGroups[i]) { barGroups[i].classList.add('hot'); }
-        showTip(e, b.label || b.bucket_iso, bucketRows(b));
-      });
-      hit.addEventListener('pointermove', moveTip);
-      hit.addEventListener('pointerleave', function () {
-        if (barGroups[i]) { barGroups[i].classList.remove('hot'); }
-        hideTip();
-      });
-      root.appendChild(hit);
     });
 
     /* --- x 轴 --- */
@@ -500,29 +406,16 @@
     });
   }
 
-  /* drawRightAxis 画右轴刻度（cost）—— 与左轴共用同一组网格线，只标数字。 */
-  function drawRightAxis(root, x, y, h, max) {
-    [0, 0.5, 1].forEach(function (frac) {
-      var gy = y + h - frac * h;
-      var t = svg('text', {
-        x: x + 8, y: gy + 4, 'text-anchor': 'start', class: 'tick'
-      });
-      t.textContent = fmtCost(max * frac);
-      root.appendChild(t);
-    });
-  }
-
   /* bucketRows 返回一个时间桶的**全部**明细（tooltip 用）。
    *
    * 一次给全：悬停整根柱（不必精确落到某一段）就能看到 输入 / 输出 / 缓存写入 /
-   * 缓存读取 / 总 token / cost / 会话数 —— dataviz 的 "One tooltip, every series"。
+   * 缓存读取 / 总词元 / 会话数 —— dataviz 的 "One tooltip, every series"。
    */
   function bucketRows(b) {
     var rows = SERIES.map(function (s) {
       return { color: s.color, value: fmtInt(b[s.key] || 0), name: s.label };
     });
-    rows.push({ value: fmtCompact(totalTokens(b)), name: '总 token' });
-    rows.push({ value: fmtCost(b.cost_usd), name: 'cost' });
+    rows.push({ value: fmtCompact(totalTokens(b)), name: '总词元' });
     rows.push({ value: fmtInt(b.sessions || 0), name: '会话数' });
     return rows;
   }
@@ -538,7 +431,7 @@
     var table = el('table');
     var thead = el('thead');
     var hr = el('tr');
-    ['时间', '会话', '输入', '输出', '缓存写入', '缓存读取', '总 token', 'COST'].forEach(function (h, i) {
+    ['时间', '会话', '输入', '输出', '缓存写入', '缓存读取', '总词元'].forEach(function (h, i) {
       var th = el('th', i >= 1 ? 'num' : null, h);
       hr.appendChild(th);
     });
@@ -555,7 +448,6 @@
       tr.appendChild(el('td', 'num', fmtInt(b.cache_creation)));
       tr.appendChild(el('td', 'num', fmtInt(b.cache_read)));
       tr.appendChild(el('td', 'num', fmtInt(totalTokens(b))));
-      tr.appendChild(el('td', 'num', fmtCost(b.cost_usd)));
       tbody.appendChild(tr);
     });
     table.appendChild(tbody);
@@ -625,10 +517,8 @@
       });
       hit.addEventListener('pointerenter', function (e) {
         showTip(e, r.name, [
-          { color: 'var(--series-1)', value: fmtCompact(r.tokens), name: 'token' },
-          { value: fmtPct(r.token_share), name: 'token 占比' },
-          { value: fmtCost(r.cost_usd), name: 'cost' },
-          { value: fmtPct(r.cost_share), name: 'cost 占比' }
+          { color: 'var(--series-1)', value: fmtCompact(r.tokens), name: '词元' },
+          { value: fmtPct(r.token_share), name: '词元占比' }
         ]);
       });
       hit.addEventListener('pointermove', moveTip);
@@ -663,7 +553,7 @@
     var table = el('table');
     var thead = el('thead');
     var hr = el('tr');
-    var cols = ['时间', '项目', '提供商', '模型', '输入', '输出', '缓存写入', '缓存读取', 'COST'];
+    var cols = ['时间', '项目', '提供商', '模型', '输入', '输出', '缓存写入', '缓存读取'];
     cols.forEach(function (h, i) {
       hr.appendChild(el('th', i >= 4 ? 'num' : null, h));
     });
@@ -681,7 +571,6 @@
       tr.appendChild(el('td', 'num', fmtInt(r.output)));
       tr.appendChild(el('td', 'num', fmtInt(r.cache_creation)));
       tr.appendChild(el('td', 'num', fmtInt(r.cache_read)));
-      tr.appendChild(el('td', 'num', fmtCost(r.cost_usd)));
       tbody.appendChild(tr);
     });
     table.appendChild(tbody);

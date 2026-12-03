@@ -99,14 +99,12 @@ func TestQueryStats_ModelFilter(t *testing.T) {
 	}
 	// totals == Σ rows
 	var in, out int64
-	var cost float64
 	for _, s := range res.Sessions {
 		in += s.InputTokens
 		out += s.OutputTokens
-		cost += s.CostUSD
 	}
-	if res.Totals.InputTokens != in || res.Totals.OutputTokens != out || res.Totals.CostUSD != cost {
-		t.Errorf("totals != 行和: %+v vs in=%d out=%d cost=%v", res.Totals, in, out, cost)
+	if res.Totals.InputTokens != in || res.Totals.OutputTokens != out {
+		t.Errorf("totals != 行和: %+v vs in=%d out=%d", res.Totals, in, out)
 	}
 }
 

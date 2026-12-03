@@ -8,6 +8,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Features
+- **看板与 CLI 不再显示任何 cost**：用的都是第三方模型，Claude Code 按**官方定价**折算出来的 cost 根本对不上真实账单 —— 展示一个自己知道不准的数字，比不展示更误导（用户会拿它做决策）
+  - **删到 API 层**：采集层**不动**（Claude Code 发来的 cost metric 照收照存，改采集要动存储热路径 + schema 迁移，收益接近零）；聚合层**不统计**（SQL 里的 `SUM(CASE WHEN name='claude_code.cost.usage')` 去掉）；API **不返回**（`cost_usd` / `cost_share` 字段消失）；前端与 CLI **不显示**
+  - 看板删掉的：KPI 的「总 cost」卡 · 趋势图的 cost 折线与右轴 · tooltip 的 cost 行 · 趋势表格与明细表的 COST 列 · 占比图的 cost 与 cost 占比 · 图例的 cost 项
+  - CLI 删掉的：`ccl stats` 五种分组的 COST_USD 列 · `--day N` 桶表的 COST_USD 列
+  - **⚠️ 趋势图从"单面板双 y 轴"回到"单轴堆叠柱"** —— 没有第二个量纲了，折线与右轴一起消失。这**不是倒退**：双 y 轴是图表的"第一大反模式"（两个刻度的相对位置是任意的，会暗示数据里没有的关联），上一个 change 专门为它写了右轴标注 + 墨色 + 表面 halo 三重缓解 —— **现在整个问题不存在了**，不用压，直接没有
+- **中文界面的 "token" 改成"词元"**：看板 KPI（总词元 / 输入词元 / 输出词元）· 趋势图轴标题（词元）· tooltip（总词元 / 词元 / 词元占比）· 趋势表格表头（总词元）
+  - **只改用户可见的中文文案** —— JSON 字段名（`input_tokens`）、Go 标识符、spec 英文一律不动
+  - **⚠️ 仓库里 "token" 有四种含义，只有第一种改**：① LLM 词元计数（本次改的）② **访问 token**（`~/.cc-launcher/web-token`、`ccl web --rotate`、session cookie、URL 的 `?token=`）③ **额度单位与厂商 URL 路径**（`/v1/token_plan/remains`、`/api/usage/token/`、`aliyun-token` 模板名）④ **语法词法单元**（`highlight.js` 的 `tokenize()`、jsonc.js 的 "Unexpected token"）—— 后三种是**别的意思**，改了就是 bug
+
+### Tests
+- **新增 `TestAPIStats_NoCostFields`**：`/api/stats` 的顶层字段清单做**双向契约**（多一个少一个都红）+ 嵌套结构（totals / sessions / buckets / 三个 breakdown）里任何名字含 cost 的键都不许有 —— 之前"字段没了"**没有任何测试守着**，将来谁加回来都没人发现
+  - **变异测试验证有效**：把 `cost_usd` 加回 API → 该测试必须红 ✓
+- **smoke 测试**：桶表表头断言改成打在**表头行**上 —— `TOTAL` 既是列名也是汇总行的行标签，只看整段输出分不清是哪一个
+- **e2e**：趋势图断言改成单轴（右轴刻度数 = 0、轴标题只有「词元」、图例里没有 cost）；tooltip 断言去掉 cost 并加一条"不含 `$`"
+
+### Docs
+- **`README.md`**：用量看板一节去掉 cost 描述、token → 词元；桶表列清单改成 `… | TOTAL` 并写明为什么没有 COST_USD 列；隐私默认一节写明"cost 仍入库，只是不展示"
+- **`docs/web-console.md`**：用量视图说明改成"词元统计（不含 cost）"
+
+### Compatibility
+- **JSON 契约 breaking**：`ccl stats --json` 与 `GET /api/stats` 的输出**不再有** `cost_usd`（`projects` / `providers` / `models` 也不再 `cost_share`）。消费方需同步
+- **CLI 桶表列名 `TOTAL_TOKENS` → `TOTAL`** —— ⚠️ 已知的小别扭：`TOTAL` 既是列名也是汇总行的行标签（靠列序与同族缩写消解）
+- 看板少一张 KPI 卡、趋势图少一条折线与一根右轴、两张表各少一列
+
+### Features
 - **用量趋势图合并成单面板**（token 堆叠柱 + cost 折线画在**同一个坐标系**，左轴 token / 右轴 cost）：以前是上下两个面板夹一条 40px 断缝，一眼看不出"柱和线说的是同一段时间"
   - **悬停整根柱子 → 一次给出该桶的全部明细**（输入 / 输出 / 缓存写入 / 缓存读取 / 总 token / cost / 会话数）。以前是**每段各挂一个 tooltip** —— 悬停必须精确落到那一小段；而缓存读取常常占掉整根柱子的 95%（本机实测 507M / 522M），输入段被压成 2px 的缝，根本点不着。现在命中区是整根柱（还带 12px 最小高度），指针不必精确
   - **cost 折线退到柱子后面**（z 序更低）+ **换成淡墨色**（`--text-muted`，与轴刻度同一档）：折线与柱子讲的是同一批桶，叠在柱子上会让人先读线，深墨色的 2px 线也很跳（"太显眼"）。现在它退回成**背景里的一条趋势参考** —— 代价是线在柱子覆盖的地方会被挡住（这正是"退居次要"想要的），悬停读数不受影响

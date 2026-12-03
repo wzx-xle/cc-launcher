@@ -276,7 +276,7 @@ func TestBucket_EmptyDB_HourlyRows(t *testing.T) {
 		t.Fatal("expected hourly rows even with empty db, got 0")
 	}
 	for i, r := range rows {
-		if r.Sessions != 0 || r.InputTokens != 0 || r.CostUSD != 0 {
+		if r.Sessions != 0 || r.InputTokens != 0 {
 			t.Errorf("row[%d] should be zero, got %+v", i, r)
 		}
 	}

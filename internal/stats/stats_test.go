@@ -365,13 +365,11 @@ func TestQueryStats_DetailTotalsMatchBucketTotals(t *testing.T) {
 	}
 
 	var sumIn, sumOut, sumCre, sumRead int64
-	var sumCost float64
 	for _, b := range res.BucketRows {
 		sumIn += b.InputTokens
 		sumOut += b.OutputTokens
 		sumCre += b.CacheCreate
 		sumRead += b.CacheRead
-		sumCost += b.CostUSD
 	}
 	// 桶内部自洽
 	if sumIn != res.BucketTotals.InputTokens {
@@ -390,9 +388,6 @@ func TestQueryStats_DetailTotalsMatchBucketTotals(t *testing.T) {
 	}
 	if res.Totals.CacheRead != sumRead {
 		t.Errorf("detail totals CacheRead: want %d, got %d", sumRead, res.Totals.CacheRead)
-	}
-	if res.Totals.CostUSD != sumCost {
-		t.Errorf("detail totals CostUSD: want %v, got %v", sumCost, res.Totals.CostUSD)
 	}
 }
 
