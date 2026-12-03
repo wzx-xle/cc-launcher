@@ -403,6 +403,45 @@ func TestAPI_ProviderFilter(t *testing.T) {
 	if data.Totals.Input+data.Totals.Output+data.Totals.CacheCreation+data.Totals.CacheRead != sum {
 		t.Fatalf("totals != 行和")
 	}
+
+	// **桶（趋势图）也必须跟随过滤** —— 这是曾经漏掉的那一条：桶的 SQL 原本
+	// 只按时间过滤 → 表格筛了、趋势图没筛（用户报的现象）。
+	//
+	// 断言方式：**桶的 token 合计 == 明细的 totals**。两者同源同口径，桶若没
+	// 跟随过滤，这个等式立刻不成立（未过滤时桶含别的 provider 的数据）。
+	var bucketSum int64
+	for _, b := range data.Buckets {
+		bucketSum += b.Input + b.Output + b.CacheCreation + b.CacheRead
+	}
+	if bucketSum != sum {
+		t.Errorf("桶的 token 合计 = %d, 明细行和 = %d —— 桶没有跟随 provider 过滤", bucketSum, sum)
+	}
+}
+
+// TestAPI_BucketsFollowEveryFilter 断言：**三个筛选条件都跟随到桶**。
+//
+// spec web-usage-stats 的过滤场景原本只断言了 sessions 与 totals，漏了 buckets
+// —— 于是桶不跟随过滤这件事既没被 spec 覆盖、也没被测试抓住。
+func TestAPI_BucketsFollowEveryFilter(t *testing.T) {
+	ts, srv, _ := newTestServer(t)
+	jar, _ := newJar()
+	client := &http.Client{Jar: jar}
+	resp, _ := client.Get(ts.URL + "/ui?token=" + srv.Token())
+	resp.Body.Close()
+
+	for _, q := range []string{"provider=minimax", "model=gpt", "project=proj"} {
+		data := fetchStats(t, client, ts.URL+"/api/stats?"+q)
+		var detail, bucket int64
+		for _, s := range data.Sessions {
+			detail += s.Input + s.Output + s.CacheCreation + s.CacheRead
+		}
+		for _, b := range data.Buckets {
+			bucket += b.Input + b.Output + b.CacheCreation + b.CacheRead
+		}
+		if bucket != detail {
+			t.Errorf("%s: 桶的 token 合计 = %d, 明细行和 = %d —— 桶没跟随过滤", q, bucket, detail)
+		}
+	}
 }
 
 // TestAPI_GroupByProvider 断言 group=provider 生效。

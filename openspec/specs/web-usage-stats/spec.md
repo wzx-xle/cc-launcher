@@ -99,6 +99,8 @@ An unknown `window` or `group` value MUST be rejected with `400`.
 
 The response MUST contain: `window`, `since`, `group_by`, `generated_at`, a `totals` object, a `sessions` array, a `buckets` array, and three share breakdowns (`projects`, `providers` and `models`) each carrying a name, token total, cost total, and the token and cost share of the window.
 
+Every filter MUST apply to the `buckets` array as well as to `sessions` and `totals`, because the buckets are rendered as the trend chart beside those rows, and a chart that does not follow the filter the rows follow is misleading. The filter applied to the buckets MUST be the same filter the session rows are subject to.
+
 The response MUST NOT expose raw metric labels. Metric labels carry host-identifying attributes (a user fingerprint, host architecture, OS version); the endpoint MUST emit an explicit field whitelist and MUST NOT pass through label data.
 
 The endpoint MUST open the database read-only and MUST NOT block the daemon's writes, and MUST NOT require the OTLP ingestion path to be involved.
@@ -118,14 +120,21 @@ The endpoint MUST open the database read-only and MUST NOT block the daemon's wr
 #### Scenario: the project filter narrows the result
 - **WHEN** a client requests `GET /api/stats?project=cc-launcher` and sessions exist under that working directory
 - **THEN** every row in `sessions` and every entry in `totals` reflects only those sessions
+- **AND** every entry in `buckets` reflects only those sessions, so that the trend chart and the session rows cover the same sessions
 
 #### Scenario: the model filter narrows the result
 - **WHEN** a client requests `GET /api/stats?model=MiniMax`
 - **THEN** every row in `sessions` has a model containing `MiniMax`, and `totals` reflects only those rows
+- **AND** every entry in `buckets` reflects only those rows
 
 #### Scenario: the provider filter narrows the result
 - **WHEN** a client requests `GET /api/stats?provider=minimax`
 - **THEN** every row in `sessions` has a provider containing `minimax`, and `totals` reflects only those rows
+- **AND** every entry in `buckets` reflects only those rows
+
+#### Scenario: the buckets and the rows agree under a filter
+- **WHEN** a client requests `GET /api/stats` with any of the `project`, `provider` or `model` filters
+- **THEN** the sum of the token totals over the `buckets` array equals the sum of the token totals over the `sessions` array
 
 #### Scenario: grouping by model is supported
 - **WHEN** a client requests `GET /api/stats?group=model`

@@ -63,18 +63,18 @@ type BucketRow struct {
 //   - hourly：currentHour+1 行（0..currentHour,partial 当前小时标记）
 //   - daily：(todayStart - sinceMs)/86400000 + 1 行（最旧 → 今天,包含今天）
 //   - 空 db 仍返回完整骨架（零值桶）
-func QueryBucketSummary(dbPath string, kind string, sinceMs int64, nowFn func() time.Time) ([]BucketRow, error) {
+func QueryBucketSummary(dbPath string, kind string, sinceMs int64, nowFn func() time.Time, filter Filter) ([]BucketRow, error) {
 	now := time.Now()
 	if nowFn != nil {
 		now = nowFn()
 	}
-	return queryBucketSummaryAt(dbPath, kind, sinceMs, now)
+	return queryBucketSummaryAt(dbPath, kind, sinceMs, now, filter)
 }
 
 // queryBucketSummaryAt 同 QueryBucketSummary,但显式接受 now（测试用 mock 当前小时）。
 //
 // public-private 拆分:same package 的 _test.go 可访问本函数;非测试代码走 QueryBucketSummary。
-func queryBucketSummaryAt(dbPath string, kind string, sinceMs int64, now time.Time) ([]BucketRow, error) {
+func queryBucketSummaryAt(dbPath string, kind string, sinceMs int64, now time.Time, filter Filter) ([]BucketRow, error) {
 	if kind != "hour" && kind != "day" {
 		return nil, fmt.Errorf("桶 kind 非法: %q（仅支持 hour/day）", kind)
 	}
@@ -92,11 +92,11 @@ func queryBucketSummaryAt(dbPath string, kind string, sinceMs int64, now time.Ti
 	defer db.Close()
 
 	// 两条独立 SQL(D1);map merge 阶段保证 bucket key 一致
-	sessionsCount, err := queryBucketSessionsCount(db, kind, sinceMs)
+	sessionsCount, err := queryBucketSessionsCount(db, kind, sinceMs, filter)
 	if err != nil {
 		return nil, fmt.Errorf("桶 sessions count 失败: %w", err)
 	}
-	tokensSum, err := queryBucketTokensSum(db, kind, sinceMs)
+	tokensSum, err := queryBucketTokensSum(db, kind, sinceMs, filter)
 	if err != nil {
 		return nil, fmt.Errorf("桶 tokens sum 失败: %w", err)
 	}
@@ -152,16 +152,20 @@ type tokensSumMap map[bucketKey]tokensSum
 //
 // 决策：D1 拒绝"LEFT JOIN + COUNT(DISTINCT)",NULL 行会让计数失真。
 // sessions 一旦写入即持久,collector 重启丢 metric 行不影响 sessions 计数。
-func queryBucketSessionsCount(db *sql.DB, kind string, sinceMs int64) (sessionsCountMap, error) {
+func queryBucketSessionsCount(db *sql.DB, kind string, sinceMs int64, filter Filter) (sessionsCountMap, error) {
 	bucketExpr := bucketStrftimeExpr(kind, "s.started_at")
+	// **筛选条件与明细路径共用 filterClause**：桶与明细的过滤语义必须一致，
+	// 否则"表格筛了、趋势图没筛"（桶原本只按时间过滤就是这个毛病）。
+	args := []any{sinceMs}
+	where := "WHERE s.started_at >= ?" + filterClause(filter, &args)
 	sqlStr := fmt.Sprintf(`
 SELECT %s AS bucket, COUNT(*) AS sessions
 FROM sessions s
-WHERE s.started_at >= ?
+%s
 GROUP BY bucket
-`, bucketExpr)
+`, bucketExpr, where)
 
-	rows, err := db.Query(sqlStr, sinceMs)
+	rows, err := db.Query(sqlStr, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -190,9 +194,12 @@ GROUP BY bucket
 // 注意与 queryBucketSessionsCount 的区别：sessions 计数仍按 s.started_at 归桶
 // （"该时段开始了多少个 session"），与 token 桶（"该时段消耗了多少 token"）
 // 是两个独立的量，各自语义正确，不可混为一谈。
-func queryBucketTokensSum(db *sql.DB, kind string, sinceMs int64) (tokensSumMap, error) {
+func queryBucketTokensSum(db *sql.DB, kind string, sinceMs int64, filter Filter) (tokensSumMap, error) {
 	const tsCol = "m.captured_at"
 	bucketExpr := bucketStrftimeExpr(kind, tsCol)
+	// **筛选条件与明细路径共用 filterClause**（见 queryBucketSessionsCount 的注释）。
+	args := []any{sinceMs}
+	where := "WHERE m.captured_at >= ?" + filterClause(filter, &args)
 	sqlStr := fmt.Sprintf(`
 SELECT %s AS bucket,
     CAST(COALESCE(SUM(CASE WHEN m.name = 'claude_code.token.usage' AND JSON_EXTRACT(m.labels, '$.type') = 'input'          THEN m.value END), 0) AS INTEGER) AS in_tok,
@@ -202,11 +209,11 @@ SELECT %s AS bucket,
     COALESCE(SUM(CASE WHEN m.name = 'claude_code.cost.usage' THEN m.value END), 0.0) AS cost
 FROM sessions s
 LEFT JOIN metrics m ON m.session_id = s.id
-WHERE m.captured_at >= ?
+%s
 GROUP BY bucket
-`, bucketExpr)
+`, bucketExpr, where)
 
-	rows, err := db.Query(sqlStr, sinceMs)
+	rows, err := db.Query(sqlStr, args...)
 	if err != nil {
 		return nil, err
 	}

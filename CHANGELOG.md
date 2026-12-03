@@ -13,6 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   - **"没有 quota 块"时环境变量兜底不生效**（`Config.Credentials()` 在没有配置对象时直接返回空，根本不去读环境变量）—— 进程环境里带的是**某一个账号**的凭证，而 provider 可能属于**另一个账号**（比如别人分享给你的推理 key），拿它去查会把**自己账号的额度**显示成那个 provider 的。宁可明确失败，不静默串数据
   - **补上凭证后自动恢复**：数据文件里的旧条目不删（既有契约"刷新失败者的条目 MUST 保留"），下一次刷新就回来了
 - **daemon 的日志改由 daemon 自己写进状态目录**（`~/.cc-launcher/serve.log`）：自动拉起的 daemon 早就把 stdout 接到了 serve.log，但**手动启动**的（`ccl serve` / nohup / systemd）走启动方自己的重定向 —— 日志落在哪全看启动方。本机实测：手动起的 daemon 把日志写到了 `/tmp/ccl-daemon.log`，而 `/tmp` 里的东西迟早被清 → "出问题想看日志"时已经没了。`daemon-lifecycle` 里"ccl serve records its log to a local file"这条**既有 requirement** 早就要求日志写在状态目录，现在实现补上了（**stdout/stderr 不动** —— systemd 的 journal 照样收得到）
+- **用量趋势（时间桶）跟随搜索条件了**：web 控制台的「用量趋势」与 `ccl stats --day N` 的桶表**只按时间过滤** —— 表格按 provider / project / model 筛了，趋势图还是全量，看起来像"筛选没生效"。根因：统计查询有**两条独立的 SQL 路径**（明细走 `buildSessionStatsSQL`，桶走 `QueryBucketSummary`），后者压根没有过滤参数 —— `QueryStats` 调用时把整个 `q` 丢掉了，只传了 dbPath / kind / sinceMs / clock
+  - **过滤条件抽成一份共用实现**（`Filter` 类型 + `filterClause`）：明细与桶走**同一个函数**产出 SQL 片段 —— 两条 SQL 各写一遍过滤条件，早晚分叉（这次分叉就是这么来的）
+  - **口径实测对齐**：同一过滤下"桶的 token 合计 == 明细的 totals"逐位相同（本机实测 `provider=minimax` → 12317210；`project=community-management` → 451200）
+  - **spec 其实早就要求了**（web-usage-stats："for the requested window **and filters**"），但三个过滤场景**只断言了 `sessions` 与 `totals`，没断言 `buckets`** —— 与会话接口那次漏账同一种病：断言只查"该有的有"，漏查"该跟着变的有"。这次把 `buckets` 补进断言，让它不再靠人记
+  - **已知遗留**（不在本次范围）：桶的 sessions 数按会话开始时刻归集、明细按消费时刻 → **跨窗口边界的长会话**会让两者差 1（本机实测 11 vs 10），token / cost 不受影响
 
 ### Features
 - **额度刷新失败的原因现在能被看到**（原来只在 daemon 日志里，而日志会被清、也可能根本找不到 → 用户只看到"额度没更新"，不知道是限流、厂商报错还是认证失败）：失败原因写进数据文件的条目（`last_error` / `last_error_at`），`ccl quota --json`、daemon 只读端点与 web 控制台都能拿到
@@ -26,12 +31,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - **新增 `internal/quota/failure_test.go`**：失败原因落盘 / 旧数据保留 / 成功即清空；失败原因**不含密钥材料**、**压成一行**、**截断到 500 字符**；对外文档的**字段名清单是双向契约**（多一个少一个都红 —— 会话接口那次就是因为单向"包含"断言，实现多报了一个字段而没人发现）
 - **新增 `cmd/cc-launcher/serve_log_test.go`**：daemon 的日志写在状态目录、**追加**（重启不抹掉上一轮）、**0600 仅用户可读**、**超限截断**
 - **新增命令层与 web 层用例**：缺凭证 → 退出码 2 且**点名缺哪一项**；失败原因随文档给出 / 随"没有记录"的消息给出；web 响应的字段名双向契约 + `no_quota_reason`
+- **新增 `internal/stats/bucket_filter_test.go`**：桶跟随 provider / project / model 三个筛选各自成立；组合过滤下"**桶的 token 合计 == 明细路径的桶合计**"（两条 SQL 各写一遍过滤条件就会分叉，这是守门人）
+- **`internal/web/server_test.go`**：`TestAPI_ProviderFilter` 补上"桶的 token 合计 == 明细行和"（原来只断言 sessions 与 totals —— **桶从来没进过断言**）；新增 `TestAPI_BucketsFollowEveryFilter`（三个筛选都要跟随到桶）
+- **变异测试验证新测试本身有效**：把 `filterClause` 改成返回空（模拟原始 bug）→ 4 个新测试**全红**；还原后全绿 —— 不是"跑通了"就算数
 
 ### Docs
 - **`docs/provider-quota.md`**：补「**用环境变量兜底时 `quota` 块必须留着**」（整个块删掉 → 环境变量兜底**不生效**）与「缺凭证时按没有额度接口处理」；新增**带注释的完整方舟配置示例**（可直接照抄：申请步骤、为什么要子账号、额度是账号级的都写在注释里）
 
 ### OpenSpec
 - **归档 `quota-credential-visibility` change**（`openspec/changes/archive/2026-12-03-quota-credential-visibility/`）：`provider-quota` spec **新建 1 条 + 改写 3 条**（新增「**拿不到必需凭证的 provider 按没有额度接口处理**」；改写方舟鉴权那条的"缺 access key"场景、存储那条（条目记失败原因）、命令那条（输出与消息带原因））；`quota-read-endpoint` spec **改写 1 条**（端点文档与命令同源同构，都带失败原因）
+- **归档 `stats-bucket-filter` change**（`openspec/changes/archive/2026-12-03-stats-bucket-filter/`）：`web-usage-stats` spec **改写 1 条**（三个过滤场景各加一句"every entry in `buckets` reflects only those …"，并新增"桶的 token 合计 == 明细行和"那条场景 —— **把当初漏掉的 `buckets` 补进契约**）；`time-buckets` spec **改写 1 条**（补上 `--day N` 与 `--provider` / `--project` / `--model` 同用时桶表按同一筛选过滤的语义与场景）
 
 ## [0.26.0] - 2026-12-03 — web-session-console + sessions-prune-dry-run + session-start-time-spec
 

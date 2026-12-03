@@ -46,6 +46,46 @@ type Query struct {
 	Clock      func() time.Time // nil = time.Now;非 nil = 注入 clock(测试 / 跨包 deterministic)
 }
 
+// Filter 是统计查询的筛选条件（子串匹配）。
+//
+// **明细与桶视图共用同一份 Filter**：两条 SQL 的过滤语义必须逐字一致，否则
+// 会出现"表格按 provider 筛了、趋势图没筛"这种错位（真的发生过 —— 桶的
+// SQL 原本只按时间过滤）。
+type Filter struct {
+	Project  string // 模糊匹配 session.cwd 子串
+	Model    string // 模糊匹配 session.model 子串
+	Provider string // 模糊匹配 session.provider 子串
+}
+
+// Filter 返回 Query 里的筛选条件。
+func (q Query) Filter() Filter {
+	return Filter{Project: q.Project, Model: q.Model, Provider: q.Provider}
+}
+
+// filterClause 返回筛选条件对应的 SQL 片段，并把参数按**固定顺序**追加到 args。
+//
+// **顺序固定：project → model → provider**（明细与桶共用，改一处要改两处 ——
+// 所以只有这一个函数）。
+//
+// **为什么是子串匹配**：web 控制台的筛选框是"输入即匹配"，用户在项目路径的
+// **中间片段**里搜索（不是从头匹配），所以用 LIKE '%x%'。
+func filterClause(f Filter, args *[]any) string {
+	var clause string
+	if f.Project != "" {
+		clause += " AND s.cwd LIKE ?"
+		*args = append(*args, likeArg(f.Project))
+	}
+	if f.Model != "" {
+		clause += " AND s.model LIKE ?"
+		*args = append(*args, likeArg(f.Model))
+	}
+	if f.Provider != "" {
+		clause += " AND s.provider LIKE ?"
+		*args = append(*args, likeArg(f.Provider))
+	}
+	return clause
+}
+
 // now 返回 Query 注入的 clock 或 fallback time.Now。
 //
 // unexported helper:QueryStats 内部统一调用入口,避免每个 time.Now 点都重复
@@ -219,7 +259,7 @@ func QueryStats(dbPath string, q Query) (*Result, error) {
 			kind = "hour"
 		}
 		sinceMs := since.UnixMilli()
-		rows2, err := QueryBucketSummary(dbPath, kind, sinceMs, q.Clock)
+		rows2, err := QueryBucketSummary(dbPath, kind, sinceMs, q.Clock, q.Filter())
 		if err != nil {
 			if errors.Is(err, ErrNoDatabase) {
 				// 与 detail 一致：db 缺失整 func return error(caller 显示 stderr + exit 1)
@@ -283,18 +323,9 @@ func buildSessionStatsSQL(groupBy string, q Query, since time.Time) (string, []a
 	// （LEFT JOIN 退化为 INNER JOIN 语义）。session 元信息（MIN(s.started_at) /
 	// model / cwd）不变——STARTED 列仍显示真实 session 起始（可能早于窗口）。
 	where := "WHERE m.captured_at >= ?"
-	if q.Project != "" {
-		where += " AND s.cwd LIKE ?"
-		args = append(args, likeArg(q.Project))
-	}
-	if q.Model != "" {
-		where += " AND s.model LIKE ?"
-		args = append(args, likeArg(q.Model))
-	}
-	if q.Provider != "" {
-		where += " AND s.provider LIKE ?"
-		args = append(args, likeArg(q.Provider))
-	}
+	// **筛选条件走共用的 filterClause** —— 明细与桶视图必须同一套语义
+	// （否则表格筛了、趋势图没筛）。
+	where += filterClause(q.Filter(), &args)
 
 	sql := fmt.Sprintf(`
 SELECT

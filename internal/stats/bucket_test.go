@@ -88,7 +88,7 @@ func setupBucketTestDB(t *testing.T) string {
 // mock now 任意 17:30 → hourly 应返回 18 行 (00..17)。
 func TestBucket_Hourly_24Rows(t *testing.T) {
 	dbPath := setupBucketTestDB(t)
-	rows, err := queryBucketSummaryAt(dbPath, "hour", fixedTodayStartMs(), fixedNow())
+	rows, err := queryBucketSummaryAt(dbPath, "hour", fixedTodayStartMs(), fixedNow(), Filter{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +115,7 @@ func TestBucket_Hourly_24Rows(t *testing.T) {
 // mock now=17:30 → rows[17] IsCurrent=true,其它行 IsCurrent=false;rows[17] Label="17:00*"。
 func TestBucket_Hourly_PartialMarker(t *testing.T) {
 	dbPath := setupBucketTestDB(t)
-	rows, err := queryBucketSummaryAt(dbPath, "hour", fixedTodayStartMs(), fixedNow())
+	rows, err := queryBucketSummaryAt(dbPath, "hour", fixedTodayStartMs(), fixedNow(), Filter{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -161,7 +161,7 @@ func TestBucket_Hourly_PartialMarker(t *testing.T) {
 func TestBucket_Daily_7Rows(t *testing.T) {
 	dbPath := setupBucketTestDB(t)
 	since := fixedTodayStartMs() - int64(6*24*time.Hour/time.Millisecond) // 6 天前 0 点 → 共 7 天(含今天)
-	rows, err := queryBucketSummaryAt(dbPath, "day", since, fixedNow())
+	rows, err := queryBucketSummaryAt(dbPath, "day", since, fixedNow(), Filter{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -208,7 +208,7 @@ func TestBucket_BoundariesInclusive(t *testing.T) {
 
 	// 7 天 daily:since = todayStart - 6 天,todayStart 桶应是最后一行
 	since := todayStart - int64(6*24*time.Hour/time.Millisecond)
-	rows, err := queryBucketSummaryAt(dbPath, "day", since, now)
+	rows, err := queryBucketSummaryAt(dbPath, "day", since, now, Filter{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -226,7 +226,7 @@ func TestBucket_BoundariesInclusive(t *testing.T) {
 // s2 在 16:30 桶(input=500, output=200, cost=0.05)。SQL 用 SUM CASE WHEN 与 base stats 同规则。
 func TestBucket_TokenSums(t *testing.T) {
 	dbPath := setupBucketTestDB(t)
-	rows, err := queryBucketSummaryAt(dbPath, "hour", fixedTodayStartMs(), fixedNow())
+	rows, err := queryBucketSummaryAt(dbPath, "hour", fixedTodayStartMs(), fixedNow(), Filter{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -268,7 +268,7 @@ func TestBucket_EmptyDB_HourlyRows(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	rows, err := queryBucketSummaryAt(dbPath, "hour", fixedTodayStartMs(), fixedNow())
+	rows, err := queryBucketSummaryAt(dbPath, "hour", fixedTodayStartMs(), fixedNow(), Filter{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -297,7 +297,7 @@ func TestBucket_Daily_FillsMissing(t *testing.T) {
 	}
 
 	since := fixedTodayStartMs() - int64(6*24*time.Hour/time.Millisecond)
-	rows, err := queryBucketSummaryAt(dbPath, "day", since, fixedNow())
+	rows, err := queryBucketSummaryAt(dbPath, "day", since, fixedNow(), Filter{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -308,7 +308,7 @@ func TestBucket_Daily_FillsMissing(t *testing.T) {
 
 // TestBucket_ErrNoDatabase 覆盖 spec scenario db 不存在 → errors.Is(err, ErrNoDatabase)。
 func TestBucket_ErrNoDatabase(t *testing.T) {
-	_, err := QueryBucketSummary("/tmp/definitely-not-exist-bucket.db", "hour", 0, nil)
+	_, err := QueryBucketSummary("/tmp/definitely-not-exist-bucket.db", "hour", 0, nil, Filter{})
 	if err == nil {
 		t.Fatal("expected error for missing db")
 	}
@@ -357,7 +357,7 @@ func TestBucket_Daily_KeyedByConsumptionTime(t *testing.T) {
 
 	// 3 个 daily 桶：09-28 / 09-29 / 09-30
 	since := time.Date(2026, 9, 28, 0, 0, 0, 0, time.Local).UnixMilli()
-	rows, err := queryBucketSummaryAt(dbPath, "day", since, now)
+	rows, err := queryBucketSummaryAt(dbPath, "day", since, now, Filter{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -578,7 +578,7 @@ func TestFormatBucketTable_HourlyNote(t *testing.T) {
 // 不含 bucket 字段)。
 func TestBucket_JSONFieldBucket(t *testing.T) {
 	dbPath := setupBucketTestDB(t)
-	rows, err := queryBucketSummaryAt(dbPath, "hour", fixedTodayStartMs(), fixedNow())
+	rows, err := queryBucketSummaryAt(dbPath, "hour", fixedTodayStartMs(), fixedNow(), Filter{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -663,7 +663,7 @@ func TestBucket_Hourly_CrossHour_TokensOnCaptureHour(t *testing.T) {
 	}
 
 	// mock now 仍是 17:30,query hourly 视角
-	rows, err := queryBucketSummaryAt(dbPath, "hour", startOfDayMillis(now), now)
+	rows, err := queryBucketSummaryAt(dbPath, "hour", startOfDayMillis(now), now, Filter{})
 	if err != nil {
 		t.Fatal(err)
 	}
