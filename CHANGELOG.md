@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.26.1] - 2026-12-03 — quota-credential-visibility + stats-bucket-filter
+
 ### Fixes
 - **缺凭证的 provider 不再被当成"有额度接口"**：火山方舟的额度接口只认 Access Key 签名，而 provider 的 `quota` 块里没配 AK/SK 时，ccl 仍会按 base_url 认出方舟 adapter → **每轮都去查一次、每次都失败**，界面上却只说"还没有额度记录"（web 说 `has_quota: true` + `found: false`），三个界面没有一个说清原因。现在：adapter 声明自己需要的额外凭证，解析阶段就判定拿不拿得到 —— 拿不到时按**没有额度接口**处理（不参与刷新、不占厂商配额），`ccl quota` 退出码 2 并**点名缺哪一项**（"缺 access key、secret key：请加上 quota 块并填入对应的凭证"），web 控制台多一个 `no_quota_reason` 字段说清该配什么
   - **判据是"adapter 必需的凭证拿不拿得到"，不是"有没有 quota 块"**：MiniMax / DeepSeek / New API 没有 quota 块也有额度（它们只需推理 key），一刀切会把它们的额度抹掉
