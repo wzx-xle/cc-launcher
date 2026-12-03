@@ -262,9 +262,11 @@ test('用量趋势：悬停柱子给出该桶的全部明细（不必精确落�
   const n = await bars.count();
   assert.ok(n > 0, '趋势图没有柱子');
 
-  /* 悬停第 0 根柱子的**中段** —— 那里通常只有"缓存读取"一段，
+  /* 悬停**最后一根**柱子（最新的那个桶）—— 合成数据里今天一定有量，
+     而窗口最老的那几根是空的（悬停空桶看不出数值格式）。
+     位置取中段：那里通常只有"缓存读取"一段，
      旧的段级 tooltip 在这里只会给出"缓存读取"一个数。 */
-  const box = await bars.nth(0).boundingBox();
+  const box = await bars.nth(n - 1).boundingBox();
   await page.mouse.move(box.x + box.width / 2, box.y + box.height * 0.5);
   await page.waitForTimeout(300);
 
@@ -276,6 +278,12 @@ test('用量趋势：悬停柱子给出该桶的全部明细（不必精确落�
   }
   /* cost 已整体删除：tooltip 里也不该有任何成本数字 */
   assert.ok(!txt.includes('cost') && !txt.includes('$'), 'tooltip 里不该有 cost：' + txt);
+
+  /* 数值必须**做进位处理**：与 KPI 卡、与 CLI 的 humanizeTokens 同一套写法
+     （后端 999500 就跳成 1.00M，不出现 "1000K"）。这里断言两件事：
+     出现了 K/M 量级，且没有原始的 4 位以上数字。 */
+  assert.ok(/[KM]/.test(txt), 'tooltip 里的数值应做进位处理（出现 K/M）：' + txt);
+  assert.ok(!/\d{4,}/.test(txt), 'tooltip 里不该有原始大数字（应做进位处理）：' + txt);
   assertNoErrors('趋势图悬停');
 });
 

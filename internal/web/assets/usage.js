@@ -78,12 +78,31 @@
     return v.toFixed(0);
   }
 
+  /* fmtCompact 把词元数缩写成人读的量级（K / M / B）。
+   *
+   * **必须与后端 `internal/stats/format.go` 的 `humanizeTokens` 逐字对齐**
+   * —— 同一个数字在看板上和终端里不能有两种写法（同一份数据的两个视图）。
+   *
+   * 对齐的要点（后端那边同样照抄，别只抄一半）：
+   *   - **进位阈值是 999500 / 999500000**，不是 1000000 / 1000000000：
+   *     到 999500 就跳成 "1.00M"，**不会出现 "1000K"**（K 到 1000 还不进位
+   *     看着别扭）。后端原本就有这个阈值，前端没有 → 999,500 ~ 999,999
+   *     这段两边显示不一致。
+   *   - 精度跟 trimK 一致：<10 两位小数、<100 一位、其余整数。
+   *   - 十进制（÷1000 / ÷10⁶ / ÷10⁹），**不是 1024** —— 跟 "1M context"
+   *     的行业口径一致。
+   *
+   * 唯一与后端的差别：负数保留符号（后端拿 abs 去除会丢符号）—— 词元数不会
+   * 是负的，这是防御性差异，不影响显示一致性。
+   */
   function fmtCompact(n) {
     n = Number(n) || 0;
+    if (n < 1000) { return String(Math.round(n)); }
     var abs = Math.abs(n);
-    if (abs < 1000) { return String(Math.round(n)); }
-    if (abs < 1e6) { return trimNum(n / 1e3) + 'K'; }
-    if (abs < 1e9) { return trimNum(n / 1e6) + 'M'; }
+    if (abs < 999500) { return trimNum(n / 1e3) + 'K'; }
+    if (abs < 1e6) { return (n / 1e6).toFixed(2) + 'M'; }
+    if (abs < 999500000) { return trimNum(n / 1e6) + 'M'; }
+    if (abs < 1e9) { return (n / 1e9).toFixed(2) + 'B'; }
     return trimNum(n / 1e9) + 'B';
   }
 
@@ -412,8 +431,11 @@
    * 缓存读取 / 总词元 / 会话数 —— dataviz 的 "One tooltip, every series"。
    */
   function bucketRows(b) {
+    /* 分项值也走 fmtCompact（进位）—— 原来用 fmtInt 给的是原始数字
+       （"145,643,278"），而同一张气泡里的"总词元"是 "151M"，两种写法
+       并排看着别扭；而且原始数字把气泡撑得很宽。 */
     var rows = SERIES.map(function (s) {
-      return { color: s.color, value: fmtInt(b[s.key] || 0), name: s.label };
+      return { color: s.color, value: fmtCompact(b[s.key] || 0), name: s.label };
     });
     rows.push({ value: fmtCompact(totalTokens(b)), name: '总词元' });
     rows.push({ value: fmtInt(b.sessions || 0), name: '会话数' });
