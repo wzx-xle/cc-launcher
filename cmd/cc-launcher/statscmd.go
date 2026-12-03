@@ -29,9 +29,9 @@ const statsHelp = `用法: ccl stats [选项]
     --by-provider          按 provider 聚合（一个 provider 一行）
     --by-project           按 project 聚合（cwd basename 一行）
     --by-model             按 model 聚合（一个 model 一行）
-    --project <子串>       按 cwd 子串过滤（如 cc-launcher）
-    --model <子串>         按 model 子串过滤（如 MiniMax）
-    --provider <子串>      按 provider 子串过滤（如 minimax）
+    --project <项目名>     按项目名精确过滤（cwd 的最后一段，如 cc-launcher）
+    --model <模型名>       按 model 精确过滤（如 MiniMax-M3）
+    --provider <提供商名>  按 provider 精确过滤（如 minimax-m3）
     --json                 输出 JSON（pipeable to jq）
     -h, --help             显示本帮助并退出`
 
@@ -69,9 +69,9 @@ func registerStatsFlags(fs *flag.FlagSet) statsFlags {
 	f.byProvider = fs.Bool("by-provider", false, "按 provider 聚合")
 	f.byProject = fs.Bool("by-project", false, "按 project 聚合")
 	f.byModel = fs.Bool("by-model", false, "按 model 聚合")
-	f.project = fs.String("project", "", "按 cwd 子串过滤")
-	f.model = fs.String("model", "", "按 model 子串过滤")
-	f.provider = fs.String("provider", "", "按 provider 子串过滤")
+	f.project = fs.String("project", "", "按项目名精确过滤（cwd 的最后一段）")
+	f.model = fs.String("model", "", "按 model 精确过滤")
+	f.provider = fs.String("provider", "", "按 provider 精确过滤")
 	f.asJSON = fs.Bool("json", false, "输出 JSON")
 	return f
 }

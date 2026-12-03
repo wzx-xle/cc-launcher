@@ -14,7 +14,6 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -40,26 +39,44 @@ type Query struct {
 	ByProvider bool             // 按 provider 聚合
 	ByProject  bool             // 按 project 聚合
 	ByModel    bool             // 按 model 聚合（web-usage-stats-ui §D8）
-	Project    string           // 模糊匹配 session.cwd 子串
-	Model      string           // 模糊匹配 session.model 子串（SQL 层过滤）
-	Provider   string           // 模糊匹配 session.provider 子串（SQL 层过滤）
+	Project    string           // 精确匹配 session.cwd 的项目名（路径最后一段）
+	Model      string           // 精确匹配 session.model（SQL 层过滤）
+	Provider   string           // 精确匹配 session.provider（SQL 层过滤）
 	Clock      func() time.Time // nil = time.Now;非 nil = 注入 clock(测试 / 跨包 deterministic)
 }
 
-// Filter 是统计查询的筛选条件（子串匹配）。
+// Filter 是统计查询的筛选条件（精确匹配）。
 //
 // **明细与桶视图共用同一份 Filter**：两条 SQL 的过滤语义必须逐字一致，否则
 // 会出现"表格按 provider 筛了、趋势图没筛"这种错位（真的发生过 —— 桶的
 // SQL 原本只按时间过滤）。
 type Filter struct {
-	Project  string // 模糊匹配 session.cwd 子串
-	Model    string // 模糊匹配 session.model 子串
-	Provider string // 模糊匹配 session.provider 子串
+	Project  string // 精确匹配 session.cwd 的项目名（路径最后一段）
+	Model    string // 精确匹配 session.model
+	Provider string // 精确匹配 session.provider
 }
 
 // Filter 返回 Query 里的筛选条件。
+//
+// 项目值在这里**归一**成项目名（路径的最后一段）—— 用户在框里粘一整条路径
+// 也能命中界面上显示的那个项目名。归一只在这一处做。
 func (q Query) Filter() Filter {
-	return Filter{Project: q.Project, Model: q.Model, Provider: q.Provider}
+	return Filter{
+		Project:  projectKey(q.Project),
+		Model:    q.Model,
+		Provider: q.Provider,
+	}
+}
+
+// projectKey 把项目过滤值归一成"项目名"（路径的最后一段）。
+//
+// 空串表示不过滤 —— 归一前后都必须是空串（filepath.Base("") = "."，会把
+// "不过滤"变成"匹配名为 . 的项目"）。
+func projectKey(s string) string {
+	if s == "" {
+		return ""
+	}
+	return filepath.Base(s)
 }
 
 // filterClause 返回筛选条件对应的 SQL 片段，并把参数按**固定顺序**追加到 args。
@@ -67,21 +84,38 @@ func (q Query) Filter() Filter {
 // **顺序固定：project → model → provider**（明细与桶共用，改一处要改两处 ——
 // 所以只有这一个函数）。
 //
-// **为什么是子串匹配**：web 控制台的筛选框是"输入即匹配"，用户在项目路径的
-// **中间片段**里搜索（不是从头匹配），所以用 LIKE '%x%'。
+// **精确匹配，不是子串匹配**：三个筛选器都是"等于"。本机实测过子串匹配的
+// 后果：provider 有 minimax / minimax-m3 / minimax-m3.1-flash / minimax-me
+// 五个，输入 "minimax" 会一次命中五个 —— 用户以为自己选了一个，实际拿到
+// 的是一堆，"用量"数字对不上占比分解里的任何一条。
+//
+//   - provider / model：库里的列就是那个值，直接等值。
+//   - project：库里存的是**完整路径**，界面上显示的是**项目名**
+//     （PROJECT 列 = filepath.Base(cwd)）。所以项目过滤匹配的是"路径的最后
+//     一段精确等于输入值"。
+//
+// **为什么 project 用 substr 而不是 LIKE '%/名字'**：
+//   - SQLite 的 `_` 匹配任意**单个**字符 → `my_project` 会命中 `myXproject`；
+//     且 `LIKE` 对 ASCII **默认不区分大小写** → `CC-Launcher` 会命中
+//     `cc-launcher`。老实现（likeArg）只转义了 `%`，这两个坑都在。
+//   - `substr(X, -N)` 取 X 的最后 N 个字符，与 "/"||名字 做**字符串等值**比较
+//     —— 没有通配符、没有大小写问题、不用 ESCAPE 子句、不用转义函数。
+//
+// REPLACE 把 Windows 的 '\' 换成 '/' —— 一条表达式覆盖两个平台（Windows 上
+// 的 cwd 是 C:\Users\x\project，末段比较要按 '/' 归一）。
 func filterClause(f Filter, args *[]any) string {
 	var clause string
 	if f.Project != "" {
-		clause += " AND s.cwd LIKE ?"
-		*args = append(*args, likeArg(f.Project))
+		clause += " AND (s.cwd = ? OR substr(REPLACE(s.cwd, '\\', '/'), -(length(?) + 1)) = ?)"
+		*args = append(*args, f.Project, f.Project, "/"+f.Project)
 	}
 	if f.Model != "" {
-		clause += " AND s.model LIKE ?"
-		*args = append(*args, likeArg(f.Model))
+		clause += " AND s.model = ?"
+		*args = append(*args, f.Model)
 	}
 	if f.Provider != "" {
-		clause += " AND s.provider LIKE ?"
-		*args = append(*args, likeArg(f.Provider))
+		clause += " AND s.provider = ?"
+		*args = append(*args, f.Provider)
 	}
 	return clause
 }
@@ -391,13 +425,6 @@ func providerName(sessProvider, labelsJSON string) string {
 		return v
 	}
 	return labels["provider"]
-}
-
-// likeArg 把子串过滤值转成 LIKE 的 pattern 参数。
-//
-// 转义 "%" —— 否则用户传 "%" 就变成通配符，与"子串匹配"的语义不符。
-func likeArg(substr string) string {
-	return "%" + strings.ReplaceAll(substr, "%", `\%`) + "%"
 }
 
 // sumSessions 把所有 SessionStats 按字段求和。

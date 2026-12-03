@@ -564,9 +564,9 @@ ccl stats --day 30              # 最近 30 天 daily 桶聚合
 ccl stats --by-provider         # 按提供商聚合
 ccl stats --by-project          # 按项目（cwd basename）聚合
 ccl stats --by-model            # 按模型聚合
-ccl stats --project cc-launcher # cwd 子串过滤
-ccl stats --model MiniMax       # model 子串过滤
-ccl stats --provider minimax    # provider 子串过滤
+ccl stats --project cc-launcher # 项目名精确过滤（cwd 的最后一段）
+ccl stats --model MiniMax-M3    # model 精确过滤
+ccl stats --provider minimax-m3 # provider 精确过滤
 ccl stats --json                # JSON 输出（pipeable to jq）
 ccl stats --json --day 7        # JSON 含 bucket_rows / bucket_totals 字段
 ```
@@ -631,16 +631,23 @@ ccl serve --compact  # 收缩 telemetry.db（VACUUM 回收空闲空间；daemon 
 > 回填是 **daemon 的数据维护动作**（修 `sessions.cwd`），跟看板页面无关，所以放在
 > `ccl serve` 而不是 `ccl web`——`ccl web` 的 flag 全部是关于看板本身的。
 
-`ccl web` 会打印两个地址（本机 LAN IP + 127.0.0.1），例如：
+`ccl web` 会打印**最多 5 个**地址（每块真实网卡一条 + `127.0.0.1`），例如：
 
 ```
-http://192.168.1.20:4318/ui?token=<64 位 hex>
-http://127.0.0.1:4318/ui?token=<64 位 hex>
+http://192.168.1.20:4318/ui?token=<64 位 hex>    ← 有线
+http://10.40.219.203:4318/ui?token=<64 位 hex>   ← 无线
+http://127.0.0.1:4318/ui?token=<64 位 hex>       ← 本机
+```
+
+容器 / 虚拟网桥（Docker 的 `docker0` / `br-*`、WSL / Hyper-V 虚拟网卡等）会被跳过 —— 那些地址在别的机器上不通；VPN 与隧道（WireGuard 等）保留。走自建域名 / 反向代理时用 `--host` 追加（可重复，**不受 5 条上限限制**）：
+
+```bash
+ccl web --host ccl.example.com    # 只收纯主机名或 IPv4（不含端口 / scheme）
 ```
 
 首次访问 `/ui?token=...` 会校验 token → 种一个 HttpOnly session cookie → **302 重定向到不带 token 的 `/ui`**（token 不留在地址栏、不进浏览器历史、不随 Referer 泄漏）。之后靠 cookie 访问。
 
-看板本身挂在 daemon 已监听的 **:4318** 上，**不新开端口、不新增进程**——daemon 停了看板就没了（`ccl web` 会自动把 daemon 拉起来）。页面内容：KPI 卡片（各类 token / 总 cost / 会话数）、按时间桶的 token 堆叠柱 + cost 折线、按项目 / 提供商 / 模型的占比、会话明细表；支持窗口切换（24h / 7d / 30d / 90d）、三个维度的筛选、手动刷新与 30s 自动刷新。前端资源内嵌在二进制里（`go:embed`，零 CDN、零前端框架、图表是手写 SVG），离线可用。
+看板本身挂在 daemon 已监听的 **:4318** 上，**不新开端口、不新增进程**——daemon 停了看板就没了（`ccl web` 会自动把 daemon 拉起来）。页面内容：KPI 卡片（各类 token / 总 cost / 会话数）、**用量趋势图**（token 堆叠柱 + cost 折线画在同一个面板，左右各一根轴；悬停柱子即给出该桶的输入 / 输出 / 缓存写入 / 缓存读取 / 总 token / cost / 会话数）、按项目 / 提供商 / 模型的占比、会话明细表；支持窗口切换（24h / 7d / 30d / 90d）、三个维度的筛选（**精确匹配**：项目按项目名、提供商与模型按完整值）、手动刷新与 30s 自动刷新。前端资源内嵌在二进制里（`go:embed`，零 CDN、零前端框架、图表是手写 SVG），离线可用。
 
 **鉴权与安全**：
 

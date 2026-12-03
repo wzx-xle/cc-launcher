@@ -28,6 +28,19 @@
     { key: 'cache_read',     label: '缓存读取', color: 'var(--series-4)' }
   ];
 
+  /* cost 折线的颜色：中性墨色，**不是**第 5 个系列色。
+   *
+   * 为什么不用第 5 个 categorical 色：跑 dataviz 的 validate_palette.js 验过 ——
+   * 既有 4 个系列色里 yellow↔orange 在 all-pairs 下就已经失败（normal ΔE 13.7、
+   * dark CVD ΔE 4.8），而 cost 线与 4 根柱同屏正是 all-pairs 场景；试过 violet /
+   * magenta / red / green 当第 5 色，**全部 FAIL**（violet vs 蓝 ΔE 4.5 deutan）。
+   *
+   * cost 是**另一个量纲**（另一根轴上的另一个度量），不是 token 的第 5 个分量 ——
+   * 用「墨色 + 独立标注的右轴 + 线型（线 vs 填充块）」三重区分，身份不靠颜色
+   * 单独承担。
+   */
+  var COST_COLOR = 'var(--text-secondary)';
+
   var state = {
     window: '7d',
     project: '',
@@ -261,12 +274,20 @@
       item.appendChild(el('span', null, s.label));
       host.appendChild(item);
     });
+    /* cost 折线：线型色标（短线），与图上的标记一致 —— 不是方块 */
+    var citem = el('span', 'item');
+    var csw = el('span', 'swatch line');
+    csw.style.background = COST_COLOR;
+    citem.appendChild(csw);
+    citem.appendChild(el('span', null, 'cost'));
+    host.appendChild(citem);
   }
 
-  /* ---------------- 趋势图（token 堆叠柱 + cost 折线，两个独立面板） --- */
+  /* ---------------- 趋势图（token 堆叠柱 + cost 折线，同一个面板） ------- */
 
   var GAP = 2;            /* 段与段之间的表面缝（px） */
-  var PAD = { l: 56, r: 14, t: 10, b: 26 };
+  var PAD = { l: 62, r: 66, t: 22, b: 26 };
+  var PLOT_H = 230;       /* 绘图区高度（柱与线共用同一段） */
 
   function renderTrend(data) {
     var host = $('trend');
@@ -280,10 +301,9 @@
     }
 
     var W = Math.max(320, host.clientWidth || 640);
-    var tokH = 190, costH = 96, gapH = 40;
-    var tokTop = PAD.t;
-    var costTop = tokTop + tokH + gapH;
-    var xAxisY = costTop + costH;
+    var plotTop = PAD.t;
+    var plotBottom = plotTop + PLOT_H;
+    var xAxisY = plotBottom;
     var H = xAxisY + PAD.b;
 
     var plotW = W - PAD.l - PAD.r;
@@ -307,67 +327,116 @@
       role: 'img', 'aria-label': '用量趋势图'
     });
 
-    /* --- token 面板网格 + 轴刻度 --- */
-    drawPanel(root, PAD.l, tokTop, plotW, tokH, maxTok, function (v) { return fmtCompact(v); });
-    /* --- cost 面板网格 + 轴刻度 --- */
-    drawPanel(root, PAD.l, costTop, plotW, costH, maxCost, function (v) { return fmtCost(v); });
+    /* --- 网格 + 左轴（token）刻度 --- */
+    drawPanel(root, PAD.l, plotTop, plotW, PLOT_H, maxTok, function (v) { return fmtCompact(v); });
+    /* --- 右轴（cost）刻度：与左轴共用同一组网格线，只标数字 --- */
+    drawRightAxis(root, PAD.l + plotW, plotTop, PLOT_H, maxCost);
+    /* --- 轴标题：双轴必须各自说清是谁 --- */
+    var lt = svg('text', { x: PAD.l - 8, y: PAD.t - 8, 'text-anchor': 'start', class: 'axis-title' });
+    lt.textContent = 'token';
+    root.appendChild(lt);
+    var rt = svg('text', { x: PAD.l + plotW + 8, y: PAD.t - 8, 'text-anchor': 'end', class: 'axis-title' });
+    rt.textContent = 'cost';
+    root.appendChild(rt);
 
-    /* --- 堆叠柱 --- */
+    /* --- 堆叠柱：每根柱一个 <g class="bar">，命中区是整根柱 --- */
+    var barGroups = [];
     buckets.forEach(function (b, i) {
       var x = center(i) - barW / 2;
-      var baseline = tokTop + tokH;
-      var cursor = baseline;
+      var cursor = plotBottom;
+      var g = svg('g', { class: 'bar' });
       var segs = SERIES.filter(function (s) { return (b[s.key] || 0) > 0; });
+      var top = plotBottom;
       segs.forEach(function (s, si) {
         var v = b[s.key] || 0;
-        var h = (v / maxTok) * tokH;
-        var top = cursor - h;
-        var isTop = si === segs.length - 1;
+        var h = (v / maxTok) * PLOT_H;
+        var segTop = cursor - h;
         /* 非最底段从底部收 GAP —— 形成段间表面缝，段高不失真 */
         var bottom = cursor - (si === 0 ? 0 : GAP);
-        var rect = isTop ? roundedTopPath(x, top, barW, Math.max(0, bottom - top), 4)
-                         : svg('rect', { x: x, y: top, width: barW, height: Math.max(0, bottom - top) });
+        var isTop = si === segs.length - 1;
+        var rect = isTop
+          ? roundedTopPath(x, segTop, barW, Math.max(0, bottom - segTop), 4)
+          : svg('rect', { x: x, y: segTop, width: barW, height: Math.max(0, bottom - segTop) });
         if (isTop) {
-          var p = svg('path', { d: rect, fill: s.color, class: 'seg' });
-          root.appendChild(p);
-          attachSegTip(p, b, s);
+          g.appendChild(svg('path', { d: rect, fill: s.color, class: 'seg' }));
         } else {
           rect.setAttribute('fill', s.color);
           rect.setAttribute('class', 'seg');
-          root.appendChild(rect);
-          attachSegTip(rect, b, s);
+          g.appendChild(rect);
         }
-        cursor = top;
+        cursor = segTop;
+        top = segTop;
       });
+      barGroups.push(g);
+
+      /* 命中区：覆盖**整根柱子**的堆叠范围（柱顶 → 基线），而不是某一段。
+       *
+       * 以前是每段各挂一个 tooltip（attachSegTip），悬停必须精确落到那一小段 ——
+       * 而缓存读取常常占掉整根柱子的 95%，输入段被压成 2px 的缝，根本点不着。
+       * 现在悬停柱子任意位置都给出该桶的**全部**明细。
+       *
+       * 命中区宽度取整条 band（比柱子宽）—— 指针不必精确落在柱子上；
+       * 最小高度 12px，避免"值很小 → 柱很矮 → 点不着"。
+       */
+      var hitTop = Math.min(top, plotBottom - 12);
+      var hit = svg('rect', {
+        x: center(i) - band / 2, y: hitTop, width: band,
+        height: plotBottom - hitTop, class: 'hit', tabindex: '0'
+      });
+      hit.addEventListener('pointerenter', function (e) {
+        g.classList.add('hot');
+        showTip(e, b.label || b.bucket_iso, bucketRows(b));
+      });
+      hit.addEventListener('pointermove', moveTip);
+      hit.addEventListener('pointerleave', function () {
+        g.classList.remove('hot');
+        hideTip();
+      });
+      g.appendChild(hit);
+      root.appendChild(g);
     });
 
-    /* --- cost 折线（独立面板，单一 y 轴；不与 token 共用刻度） --- */
+    /* --- cost 折线（与柱同一坐标系，右轴单独刻度） --- */
     var pts = buckets.map(function (b, i) {
-      return [center(i), costTop + costH - ((b.cost_usd || 0) / maxCost) * costH];
+      return [center(i), plotBottom - ((b.cost_usd || 0) / maxCost) * PLOT_H];
     });
     if (pts.length > 1) {
-      var d = pts.map(function (p, i) { return (i === 0 ? 'M' : 'L') + p[0].toFixed(1) + ' ' + p[1].toFixed(1); }).join(' ');
+      var d = pts.map(function (p, i) {
+        return (i === 0 ? 'M' : 'L') + p[0].toFixed(1) + ' ' + p[1].toFixed(1);
+      }).join(' ');
+      /* 表面色 halo（2px 表面环）：线叠在柱子上也读得出。
+         pointer-events:none —— 否则线身会挡住下层柱子的命中区。 */
       root.appendChild(svg('path', {
-        d: d, fill: 'none', stroke: 'var(--series-1)', 'stroke-width': 2,
-        'stroke-linejoin': 'round', 'stroke-linecap': 'round'
+        d: d, fill: 'none', stroke: 'var(--surface-1)', 'stroke-width': 6,
+        'stroke-linejoin': 'round', 'stroke-linecap': 'round', 'pointer-events': 'none'
+      }));
+      root.appendChild(svg('path', {
+        d: d, fill: 'none', stroke: COST_COLOR, 'stroke-width': 2,
+        'stroke-linejoin': 'round', 'stroke-linecap': 'round', 'pointer-events': 'none'
       }));
     }
     /* 末端标记（r>=4 + 2px 表面环） */
     if (pts.length) {
       var last = pts[pts.length - 1];
       root.appendChild(svg('circle', {
-        cx: last[0], cy: last[1], r: 4.5, fill: 'var(--series-1)',
-        stroke: 'var(--surface-1)', 'stroke-width': 2
+        cx: last[0], cy: last[1], r: 4.5, fill: COST_COLOR,
+        stroke: 'var(--surface-1)', 'stroke-width': 2, 'pointer-events': 'none'
       }));
     }
-    /* 折线命中点（>=24px 命中区） */
+    /* 折线命中点（>=24px 命中区）—— 与柱子给的是**同一份**读数 */
     buckets.forEach(function (b, i) {
       var hit = svg('circle', {
         cx: pts[i][0], cy: pts[i][1], r: 12, fill: 'transparent', class: 'hit', tabindex: '0'
       });
-      hit.addEventListener('pointerenter', function (e) { showTip(e, b.label || b.bucket_iso, costRows(b)); });
+      hit.addEventListener('pointerenter', function (e) {
+        if (barGroups[i]) { barGroups[i].classList.add('hot'); }
+        showTip(e, b.label || b.bucket_iso, bucketRows(b));
+      });
       hit.addEventListener('pointermove', moveTip);
-      hit.addEventListener('pointerleave', hideTip);
+      hit.addEventListener('pointerleave', function () {
+        if (barGroups[i]) { barGroups[i].classList.remove('hot'); }
+        hideTip();
+      });
       root.appendChild(hit);
     });
 
@@ -401,7 +470,7 @@
       ' L' + (x + w) + ' ' + (y + h) + ' Z';
   }
 
-  /* drawPanel 画一个面板的网格线、基线与 y 轴刻度。 */
+  /* drawPanel 画一个面板的网格线、基线与 y 轴刻度（左轴）。 */
   function drawPanel(root, x, y, w, h, max, fmt) {
     [0, 0.5, 1].forEach(function (frac) {
       var gy = y + h - frac * h;
@@ -417,33 +486,31 @@
     });
   }
 
-  function attachSegTip(node, b, s) {
-    node.addEventListener('pointerenter', function (e) {
-      showTip(e, b.label || b.bucket_iso, [{
-        color: s.color,
-        value: fmtInt(b[s.key] || 0),
-        name: s.label
-      }, {
-        value: fmtCompact(totalTokens(b)),
-        name: '总 token'
-      }, {
-        value: fmtCost(b.cost_usd),
-        name: 'cost'
-      }]);
+  /* drawRightAxis 画右轴刻度（cost）—— 与左轴共用同一组网格线，只标数字。 */
+  function drawRightAxis(root, x, y, h, max) {
+    [0, 0.5, 1].forEach(function (frac) {
+      var gy = y + h - frac * h;
+      var t = svg('text', {
+        x: x + 8, y: gy + 4, 'text-anchor': 'start', class: 'tick'
+      });
+      t.textContent = fmtCost(max * frac);
+      root.appendChild(t);
     });
-    node.addEventListener('pointermove', moveTip);
-    node.addEventListener('pointerleave', hideTip);
   }
 
-  function costRows(b) {
-    return [{
-      color: 'var(--series-1)',
-      value: fmtCost(b.cost_usd),
-      name: 'cost'
-    }, {
-      value: fmtCompact(totalTokens(b)),
-      name: '总 token'
-    }];
+  /* bucketRows 返回一个时间桶的**全部**明细（tooltip 用）。
+   *
+   * 一次给全：悬停整根柱（不必精确落到某一段）就能看到 输入 / 输出 / 缓存写入 /
+   * 缓存读取 / 总 token / cost / 会话数 —— dataviz 的 "One tooltip, every series"。
+   */
+  function bucketRows(b) {
+    var rows = SERIES.map(function (s) {
+      return { color: s.color, value: fmtInt(b[s.key] || 0), name: s.label };
+    });
+    rows.push({ value: fmtCompact(totalTokens(b)), name: '总 token' });
+    rows.push({ value: fmtCost(b.cost_usd), name: 'cost' });
+    rows.push({ value: fmtInt(b.sessions || 0), name: '会话数' });
+    return rows;
   }
 
   /* ---------------- 趋势的表格视图（浅色模式对比度 relief） ------------- */

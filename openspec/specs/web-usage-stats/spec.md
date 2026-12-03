@@ -90,9 +90,9 @@ Unauthenticated requests MUST be rejected: the dashboard page and its static ass
 The endpoint MUST accept these query parameters:
 
 - `window` — one of `24h`, `7d`, `30d`, `90d`; defaults to `7d`. `24h` MUST produce hourly buckets covering the current local day; `7d` / `30d` / `90d` MUST produce daily buckets covering the corresponding number of local calendar days. The window semantics MUST match the existing `ccl stats --day N` semantics exactly.
-- `project` — a substring filter on the session's working directory.
-- `provider` — a substring filter on the session's provider.
-- `model` — a substring filter on the session's model.
+- `project` — an exact filter on the session's **project name**, i.e. the last path segment of the session's working directory. A value that itself contains path separators MUST be reduced to its last segment before matching, so that pasting a full path matches the project the dashboard displays.
+- `provider` — an exact filter on the session's provider.
+- `model` — an exact filter on the session's model.
 - `group` — one of `session`, `project`, `provider`, `model`; defaults to `session`.
 
 An unknown `window` or `group` value MUST be rejected with `400`.
@@ -100,6 +100,8 @@ An unknown `window` or `group` value MUST be rejected with `400`.
 The response MUST contain: `window`, `since`, `group_by`, `generated_at`, a `totals` object, a `sessions` array, a `buckets` array, and three share breakdowns (`projects`, `providers` and `models`) each carrying a name, token total, cost total, and the token and cost share of the window.
 
 Every filter MUST apply to the `buckets` array as well as to `sessions` and `totals`, because the buckets are rendered as the trend chart beside those rows, and a chart that does not follow the filter the rows follow is misleading. The filter applied to the buckets MUST be the same filter the session rows are subject to.
+
+The filters MUST be exact, not substring matches: a provider filter MUST select the sessions whose provider equals the given value, and MUST NOT also select sessions whose provider merely contains it. The session count reported for the same filter MUST equal the number of rows the session list returns.
 
 The response MUST NOT expose raw metric labels. Metric labels carry host-identifying attributes (a user fingerprint, host architecture, OS version); the endpoint MUST emit an explicit field whitelist and MUST NOT pass through label data.
 
@@ -122,14 +124,22 @@ The endpoint MUST open the database read-only and MUST NOT block the daemon's wr
 - **THEN** every row in `sessions` and every entry in `totals` reflects only those sessions
 - **AND** every entry in `buckets` reflects only those sessions, so that the trend chart and the session rows cover the same sessions
 
+#### Scenario: the project filter matches the project name, not a path fragment
+- **WHEN** a client requests `GET /api/stats?project=launcher` and the sessions' project names are `cc-launcher` and `other-project`
+- **THEN** no session is returned, because `launcher` is neither a project name nor a session working directory in its entirety
+
+#### Scenario: the project filter accepts a pasted path
+- **WHEN** a client requests `GET /api/stats?project=/home/user/code/cc-launcher` and sessions exist under `/home/user/code/cc-launcher`
+- **THEN** those sessions are returned, because the filter matches on the last path segment
+
 #### Scenario: the model filter narrows the result
-- **WHEN** a client requests `GET /api/stats?model=MiniMax`
-- **THEN** every row in `sessions` has a model containing `MiniMax`, and `totals` reflects only those rows
+- **WHEN** a client requests `GET /api/stats?model=MiniMax-M3` and the sessions' models are `MiniMax-M3`, `MiniMax-M3.1-Flash` and `MiniMax-M3[1m]`
+- **THEN** only the sessions whose model equals `MiniMax-M3` are returned, and `totals` reflects only those rows
 - **AND** every entry in `buckets` reflects only those rows
 
 #### Scenario: the provider filter narrows the result
-- **WHEN** a client requests `GET /api/stats?provider=minimax`
-- **THEN** every row in `sessions` has a provider containing `minimax`, and `totals` reflects only those rows
+- **WHEN** a client requests `GET /api/stats?provider=minimax` and the sessions' providers are `minimax`, `minimax-m3` and `minimax-m3.1-flash`
+- **THEN** only the sessions whose provider equals `minimax` are returned, and `totals` reflects only those rows
 - **AND** every entry in `buckets` reflects only those rows
 
 #### Scenario: the buckets and the rows agree under a filter
@@ -160,13 +170,15 @@ The endpoint MUST open the database read-only and MUST NOT block the daemon's wr
 `GET /ui` MUST serve a self-contained HTML page that renders, from the JSON endpoint:
 
 - **KPI cards** — total input tokens, output tokens, cache-creation tokens, cache-read tokens, total cost, and session count for the selected window.
-- **A trend chart** — token consumption over the window's time buckets, split by token type, plus the cost trend over the same buckets.
+- **A trend chart** — token consumption over the window's time buckets, split by token type, plus the cost trend over the same buckets. The token bars and the cost line MUST be drawn in **one plot area**: the token bars are scaled to a labelled left axis and the cost line to a labelled right axis. The two scales MUST each carry their own unit-labelled axis, and the cost line MUST be visually distinguishable from the token series (it MUST NOT read as a fifth token category).
 - **Share breakdowns** — the token and cost share per project, per provider and per model.
 - **A session table** — one row per session with its start time, project, provider, model, and the same token and cost columns the terminal table shows.
 
 These elements MUST be rendered in the usage view of the console, which is one of the console's three views; the console's structure is specified by `web-config-console`.
 
 The page's assets MUST be embedded in the binary (no network fetch of scripts or stylesheets from the internet). The charts MUST be drawn as inline SVG, with no charting library. The page MUST remain readable on a narrow viewport, with the data tables scrolling horizontally inside their own container rather than widening the page.
+
+The trend chart MUST show, on hover over a bar, the **complete breakdown of that time bucket** — the input, output, cache-creation and cache-read token counts, the bucket's total token count, its cost and its session count — in a single readout. Hovering MUST NOT require the pointer to land on one particular segment of a bar, and hovering the cost line at the same bucket MUST show the same breakdown.
 
 The page MUST render a legible empty state when the selected window contains no usage.
 
@@ -176,7 +188,15 @@ The page MUST render a legible empty state when the selected window contains no 
 
 #### Scenario: the page renders the trend chart
 - **WHEN** a client loads the dashboard with the default 7-day window
-- **THEN** the page shows a chart with one bar group per day, each split into the four token types, and a cost trend over the same days
+- **THEN** the page shows a chart with one bar group per day, each split into the four token types, and a cost trend over the same days drawn in the same plot area
+
+#### Scenario: hovering a bar shows the whole bucket
+- **WHEN** the user hovers a bar of the trend chart
+- **THEN** a single readout shows that bucket's input, output, cache-creation and cache-read token counts, its total token count, its cost and its session count
+
+#### Scenario: the readout does not depend on which segment is hovered
+- **WHEN** the user hovers a bar at a height where only the cache-read segment is painted
+- **THEN** the readout still shows the input, output and cache-creation counts of that bucket
 
 #### Scenario: the page renders the session table
 - **WHEN** a client loads the dashboard and sessions exist in the window

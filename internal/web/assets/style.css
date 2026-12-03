@@ -257,6 +257,12 @@ html, body {
   border-radius: 3px;
   flex: none;
 }
+/* 折线系列的图例色标：短线（与图上的标记一致），不是方块 */
+.legend .swatch.line {
+  width: 14px;
+  height: 2px;
+  border-radius: 1px;
+}
 
 /* ---------- 图表容器 ---------- */
 
@@ -269,10 +275,16 @@ html, body {
   font-size: 11px;
   font-variant-numeric: tabular-nums;
 }
-.chart .seg { transition: opacity .1s ease; }
+/* 轴标题：双轴必须各自说清是谁（token / cost） */
+.chart .axis-title {
+  fill: var(--text-muted);
+  font-size: 10px;
+  letter-spacing: .04em;
+}
+.chart .seg { transition: filter .12s ease; }
+/* 命中区是整根柱 → 悬停时整根柱提亮（指针移上去图形要有反应） */
+.chart .bar.hot .seg { filter: brightness(1.14); }
 .chart .hit { fill: transparent; cursor: pointer; }
-.chart .hit:hover + .seg,
-.chart .seg:hover { opacity: .82; }
 
 /* ---------- 表格 ---------- */
 

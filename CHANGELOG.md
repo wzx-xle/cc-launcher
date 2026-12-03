@@ -8,6 +8,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Features
+- **用量趋势图合并成单面板**（token 堆叠柱 + cost 折线画在**同一个坐标系**，左轴 token / 右轴 cost）：以前是上下两个面板夹一条 40px 断缝，一眼看不出"柱和线说的是同一段时间"
+  - **悬停整根柱子 → 一次给出该桶的全部明细**（输入 / 输出 / 缓存写入 / 缓存读取 / 总 token / cost / 会话数）。以前是**每段各挂一个 tooltip** —— 悬停必须精确落到那一小段；而缓存读取常常占掉整根柱子的 95%（本机实测 507M / 522M），输入段被压成 2px 的缝，根本点不着。现在命中区是整根柱（还带 12px 最小高度），指针不必精确
+  - **cost 折线换色**：原来用的是 `--series-1`，和"输入"柱**同色**，容易被误读成第 5 个 token 分量。现在用中性墨色 + **2px 表面 halo**（叠在柱子上也读得出）+ 右轴独立标注
+  - **悬停反馈**：命中的柱子整根提亮（指针移上去图形要有反应）
+  - **legend 补 cost**（线型色标，与图上的标记一致 —— 不是方块）
+- **三个筛选器改成精确匹配**（项目按**项目名** / cwd 的 basename，提供商与模型按**完整值**）：
+  - **子串匹配的危害是本机实测出来的**：provider 有 `minimax` / `minimax-m3` / `minimax-m3.1-flash` / `minimax-m3-stliu14` / `minimax-me` 五个，输入 `minimax`（子串）→ **五个全中**（66 个 session）。用户以为自己选了一个，实际拿到的是一堆，"用量"数字对不上占比分解里的任何一条。项目同理：输入 `manage` 会同时命中 `community-management` 和 `system-manage`
+  - **项目按 basename 而不是完整路径**：库里存的是完整路径（`/home/x/golang/cc-launcher`），界面上显示的是 basename（`cc-launcher`）—— 按完整路径等值匹配的话，用户输入界面上看到的值**永远匹配不上**。输入里带路径也没关系（取最后一段）
+  - **大小写敏感**：SQLite 的 `LIKE` 对 ASCII **默认不区分大小写**（`CC-Launcher` 会命中 `cc-launcher`），新实现是纯字符串等值比较
+  - `ccl stats --project/--model/--provider` **同步**（共用同一份过滤实现 —— 上次 stats-bucket-filter 刚把两条 SQL 统一，再分叉会前功尽弃）
+
 - **`ccl web` 打印多条看板 URL，并支持 `--host` 指定域名**：
   - **自动发现的部分从 2 条变成最多 5 条**：以前只打"第一个非 loopback IPv4" + `127.0.0.1`。多网卡机器（有 + 无线 + VPN 隧道）上那个"第一个"取决于 `net.Interfaces()` 的接口索引顺序 —— 用户从另一块网卡所在网段访问时只能自己手拼 URL（token 还得从别处复制）。现在**每块真实网卡一条** + `127.0.0.1`，且 `127.0.0.1` **永远保留**（网卡再多也不会被挤掉 —— 它是"在这台机器上打开看板"唯一稳的入口）
   - **容器 / 虚拟网桥被跳过**：本机实测 7 个非 loopback IPv4 里**4 个是** `docker0` / `br-*` / `virbr0` —— 那些地址在别的机器上根本不通（`172.17.0.1` 是容器内部网关），打出来就是一条死链。判定靠**接口名**（Go 标准库拿不到路由表 —— `/proc/net/route` 是 Linux 专有，Windows 得走 `GetAdaptersAddresses` 手工算前缀 —— 跨平台只有接口名这一条便宜的判据）。**VPN / 隧道保留**（`wg*` / `tun*` / `tap*` / `utun*` / `tailscale*` / `zt*`）：它们的地址在对应的网络里是真的可达的，正是用户想访问看板的那条路
@@ -16,16 +27,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   - **ccl 不做连通性检查**：`--host` 的域名能不能用（DNS 要解析到本机、4318 端口要可达）得自己保证 —— `ccl web` 的契约是"打印 URL"，不是"探活"
   - **安全面**：URL 里带 token，链接变多 = token 在终端历史 / 截图 / 工单里留痕变多；`--host` 指向公网域名 = token 暴露公网（拿到它等于能改本机 provider 明文凭证与 `CLAUDE.md`）。`--host` 是显式 opt-in，随时 `ccl web --rotate` 作废
 
+### Fix
+- **`_` 当通配符的 bug**（老实现只转义了 `%`）：SQLite 的 `_` 匹配任意**单个**字符，项目名 `my_project` 会命中 `myXproject`、`my-project`。新实现**完全不用 LIKE**（路径末段用 `substr` 取最后 N 个字符做等值比较），两个毛病一起消失 —— 不用 `ESCAPE` 子句，也不用转义函数
+- **`CountSessionsInWindow` 自己抄了一份过滤实现**（`internal/stats/count.go` 里另写了一遍 LIKE，没走共用的 `filterClause`）：抄的地方不同步改就会**静默对不上**（页面上"会话数"与明细行数不一致，而且**没有任何测试会红** —— 两边各自都有测试，各自都"对"，只是对得不一样）。现在改用共用的 `filterClause`，并补了断言守门
+
 ### Tests
+- **新增 `internal/stats/exact_filter_test.go`**：provider / model / project 的精确语义；`_` / `%` 不再当通配符；粘一整条前缀不同的路径也命中（归一化只看末段）
+- **`TestCountSessionsMatchesQueryStats`**：10 组过滤条件下，`CountSessionsInWindow` 与明细行数必须一致 —— 这是"两份过滤实现分叉"的守门人
+- **`internal/stats/dimension_test.go`**：老测试断言的是子串语义（`--model deepseek` 命中 `deepseek-chat`），按新契约改成精确值，并补一条"前缀不再命中"的断言
+- **e2e（`internal/web/e2e/console.test.mjs`）新增 3 条**：趋势图是单面板（左 3 刻度 + 右 3 刻度 + 两根轴标题）；悬停柱子出全部 7 项明细；provider 前缀不再命中别的 provider
+- **`cmd/dbinspect seed`**：给 e2e 灌合成遥测（容器里只挂 Claude Code 会话记录、没有遥测 → 趋势图是空的，"悬停柱子出明细"这种 DOM 事件链根本无从验证 —— Go 侧单测验不到 DOM）
+- **变异测试验证测试本身有效**：4 个变异（filterClause 退回子串 / count.go 换回自抄过滤 / projectKey 不归一 basename / 项目过滤退回 LIKE）全部被新测试抓住 —— 其中"projectKey 不归一"这一条**第一轮没抓住**：断言用的路径与库里存的完全相同，`=` 分支照样命中；换成"前缀不同的路径"后抓住了
+
 - **新增 `cmd/cc-launcher/web_host_test.go`**：`isVirtualBridge` 表驱动（容器 / 虚拟网桥判 true，物理网卡与 VPN 隧道判 false）；`validateHost` 表驱动（只收主机名 / IPv4）；`dashboardURLs`（上限 5 条含 loopback / `--host` 不受上限 / 去重 / 顺序）；`hostList` 收集与 `validateHosts` 校验（格式 + 20 条上限）
 - **端到端断言 `runWeb` 真的会调校验**：`TestRunWebRejectsBadHost` / `TestRunWebRejectsTooManyHosts` 断言报错退出且**不打印任何看板 URL** —— 纯单测只证明"校验函数本身对"，不证明"runWeb 调了它"
 - **变异测试验证测试本身有效**：6 个变异（不过滤虚拟网桥 / 上限不截断 / 校验放水 / 不去重 / `--host` 也被上限卡住 / `--open` 忽略 `--host`）全部被新测试抓住；还原后全绿
 - **`cmd/cc-launcher/web_smoke_test.go`**：`ccl web --help` 的选项段断言补上 `--host`；`ccl __complete web ""` 的候选断言补上 `--host`
 
 ### Docs
+- **`README.md`**：用量看板一节补上"最多 5 个地址 + `--host`"与新的趋势图形态；`ccl stats` 三个筛选 flag 的示例从子串改成精确
+  - 顺带修上一版（`web-url-multi-host`）漏掉的一处：README 里还写着"`ccl web` 会打印两个地址" —— 那次只改了 `docs/web-console.md` 与 CHANGELOG，**漏了 README**
+
 - **`docs/web-console.md`**：新增「访问地址：`ccl web` 打印哪些 URL」一节 —— 自动发现的 5 条上限、虚拟网桥过滤规则、VPN 保留、`--host` 的语义与边界；安全一节补「URL 越多 = token 留痕越多」
 
+### Compatibility
+- **筛选从子串匹配改成精确匹配 = 语义收窄**：原来能匹配的更少了。依赖旧行为的脚本（拿 `--provider minimax` 当前缀用）会拿到更少的结果 —— 这是有意的（原来那种"输入一个前缀拿到 5 个 provider"的行为不是用户想要的）
+- 趋势图由上下双面板变为单面板双轴；**双 y 轴是图表的"第一大反模式"**（两个刻度的相对位置是任意的，会暗示数据里没有的关联）—— 用户明确要求合并，实现时用独立标注的右轴 + 与柱区分开的墨色 + 表面 halo 把误导性压到最低
+
 ### OpenSpec
+- **归档 `usage-trend-combo-exact-filter` change**（`openspec/changes/archive/2026-12-03-usage-trend-combo-exact-filter/`）：`web-usage-stats` spec **改写 2 条**（"the dashboard exposes a JSON stats endpoint" —— 三个筛选参数改精确；"the dashboard page renders the usage overview" —— 趋势图合并成单面板双轴 + 悬停一次给全）、`stats-query` spec **改写 3 条**（`--project` / `--model` / `--provider` 三个子串语义改精确）、`time-buckets` spec **改写 1 条**（"同样的子串语义"→"同样的精确语义"，并补一条"桶表与基础查询选中同一批 session"）
+  - **写 delta 时用脚本逐段比对主 spec**：抓到 3 处问题 —— 一处场景措辞被手滑改掉（"OS version" 写成 "host identifier"）、一处场景标题被改名、一处场景（`--provider and --project are combinable`）**整个丢掉**。MODIFIED 是整条替换，不比对就会静默吞掉
+
 - **归档 `web-url-multi-host` change**（`openspec/changes/archive/2026-12-03-web-url-multi-host/`）：`web-usage-stats` spec **改写 1 条**（"ccl web is the entry point to the dashboard" —— 链接条数上限、虚拟网卡过滤、`--host` 追加与校验、`--open` 目标）；`cli-help` spec **改写 1 条**（web 的 flag 清单补上 `--host`）；`cli-shell-completion` spec **改写 1 条**（web 的 flag 清单补上 `--host`，"flag 清单自动同步"那条补上 `fs.Var(...)` 这一种注册方式）
 - **顺带修正一处 spec 漂移**：`web-usage-stats` 里 `ccl web --backfill` 的 bullet 与场景早在 `web-backfill-to-serve` 就挪到 `ccl serve --backfill` 了，但那次只改了 `cli-help` / `daemon-lifecycle` / `cli-shell-completion` 三个 spec，**漏了 `web-usage-stats`** —— 实际 `ccl web --backfill` 现在报 unknown flag。这次因 MODIFIED 必须写完整新版本，把这两条移除：backfill 的完整契约（unbounded / 幂等 / 计数上报 / 与其它 serve 动作互斥）本来就由 `daemon-lifecycle` 覆盖
 

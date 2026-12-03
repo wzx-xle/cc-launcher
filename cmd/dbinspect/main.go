@@ -24,6 +24,16 @@ func main() {
 	//                                       先 dry-run 报告影响行数
 	//                                       需要 --yes 才真删
 	args := os.Args[1:]
+	if len(args) >= 1 && args[0] == "seed" {
+		fs := newFlagSet("seed")
+		db := fs.String("db", dbPathRW(), "目标 telemetry.db 路径")
+		days := fs.Int("days", 7, "造几天的用量")
+		if err := fs.Parse(args[1:]); err != nil {
+			os.Exit(2)
+		}
+		seedTelemetry(*db, *days)
+		return
+	}
 	if len(args) >= 1 && args[0] == "cleanup" {
 		fs := newFlagSet("cleanup")
 		id := fs.String("id", "", "session id to delete")
@@ -39,7 +49,7 @@ func main() {
 		return
 	}
 	if len(args) > 0 {
-		fmt.Fprintln(os.Stderr, "usage: dbinspect [cleanup --id <sid> --yes]")
+		fmt.Fprintln(os.Stderr, "usage: dbinspect [seed --db <path> --days N | cleanup --id <sid> --yes]")
 		os.Exit(2)
 	}
 	report()

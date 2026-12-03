@@ -76,18 +76,10 @@ func CountSessionsInWindow(dbPath string, q Query) (int64, error) {
 
 	where := "WHERE m.captured_at >= ?"
 	args := []any{since.UnixMilli()}
-	if q.Project != "" {
-		where += " AND s.cwd LIKE ?"
-		args = append(args, likeArg(q.Project))
-	}
-	if q.Model != "" {
-		where += " AND s.model LIKE ?"
-		args = append(args, likeArg(q.Model))
-	}
-	if q.Provider != "" {
-		where += " AND s.provider LIKE ?"
-		args = append(args, likeArg(q.Provider))
-	}
+	// **过滤条件走共用的 filterClause** —— 本函数以前自己抄了一份 LIKE，
+	// 抄的地方不同步改就会静默对不上（页面上"会话数"与明细行数不一致，
+	// 而且没有任何测试会红：两边各自都有测试，各自都"对"，只是对得不一样）。
+	where += filterClause(q.Filter(), &args)
 
 	var n int64
 	err = db.QueryRow(

@@ -6,7 +6,7 @@
 ### Requirement: ccl stats --day N prints a time-bucket aggregate table
 `ccl stats --day N` MUST open `~/.cc-launcher/telemetry.db` directly and print a human-readable time-bucket aggregate table. The bucket table MUST have columns `BUCKET`, `SESSIONS`, `IN`, `OUT`, `CACHE_CRE`, `CACHE_READ`, `COST_USD`, `TOTAL_TOKENS`. **No preceding session detail table** is printed: when `--day` is enabled, the output contains ONLY the bucket table (and a `(no data in window since ...)` hint when there are no sessions in the window). The `--day` flag's semantic is "switch to the bucket view" — users who want per-session detail run `ccl stats` without `--day` (see Requirement 2). Each row MUST aggregate per-session token / cost totals using the same metric-name rules as the base `ccl stats` (input / output / cacheCreation / cacheRead / cost.usage). The `TOTAL_TOKENS` column MUST display the humanized sum `IN + OUT + CACHE_CRE + CACHE_READ` rendered by the same `humanizeTokens` rule as the other token columns (`0` for zero, `1.23K` / `1.23M` / `1.23B` for values ≥ 1K, with at most 2 significant digits after the leading portion). The `--day N` flag MUST accept integer `N` in range `[1, 90]`; values outside MUST cause exit non-zero with a clear error. When `--day N` is used together with `--json`, the JSON output MUST include a `bucket_rows` array and a `bucket_totals` object (see Requirement 4).
 
-When `--day N` is used together with `--provider`, `--project` or `--model`, the bucket table MUST apply the same filters to its rows that the base query applies to the session rows, so that the bucket table covers exactly the sessions the filter selects. The filters MUST be applied with the same substring semantics as the base query.
+When `--day N` is used together with `--provider`, `--project` or `--model`, the bucket table MUST apply the same filters to its rows that the base query applies to the session rows, so that the bucket table covers exactly the sessions the filter selects. The filters MUST be applied with the same exact-match semantics as the base query — the same values select the same sessions in both views.
 
 #### Scenario: --day 7 produces 7 daily buckets in chronological order
 - **WHEN** user runs `ccl stats --day 7` and telemetry.db has at least one session within the last 7 days
@@ -44,7 +44,11 @@ When `--day N` is used together with `--provider`, `--project` or `--model`, the
 
 #### Scenario: the bucket table follows the filters
 - **WHEN** user runs `ccl stats --day 7 --provider minimax` and `telemetry.db` holds sessions of more than one provider
-- **THEN** every bucket row's token and cost totals cover only the sessions whose provider contains `minimax`, and the `TOTAL` row's totals equal the sum of the bucket rows
+- **THEN** every bucket row's token and cost totals cover only the sessions whose provider equals `minimax`, and the `TOTAL` row's totals equal the sum of the bucket rows
+
+#### Scenario: the bucket table selects the same sessions as the base query
+- **WHEN** user runs `ccl stats --day 7 --provider minimax` and `ccl stats --provider minimax` over the same database
+- **THEN** both views select exactly the sessions whose provider equals `minimax`, and the bucket table's session count equals the number of sessions the base query selects
 
 ### Requirement: ccl stats preserves base behavior when --day is not specified
 When `--day` is NOT specified, `ccl stats` MUST produce output byte-identical to the pre-change behavior: same session detail table, same JSON shape (no `bucket_rows` / `bucket_totals` keys), same empty-data message, same exit codes for missing db, same default 7-day window. The `--since` flag MUST NOT exist in this state (it was removed by this change; passing `--since` produces a "flag provided but not defined" error).

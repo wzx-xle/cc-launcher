@@ -74,6 +74,16 @@ DEMO_DIR="$CTX/demo"
 DEMO_DIR="$DEMO_DIR" sh "$REPO/bin/demo-sessions-docker.sh" --generate-only >/dev/null 2>&1 \
     || { printf '演示数据生成失败\n' >&2; exit 2; }
 
+# 灌一批**遥测**（sessions + metrics）：容器里只挂 Claude Code 的会话记录，
+# 没有遥测 → 用量趋势图是空的，"悬停柱子出全部明细"这种 DOM 事件链根本无从
+# 验证（Go 侧单测验不到 DOM —— 2026-11-30 跨设备恢复那个 bug 就是 API 全绿、
+# 页面一点就炸）。
+STATE_DIR="$CTX/state"
+mkdir -p "$STATE_DIR"
+( cd "$REPO" && CGO_ENABLED=0 go build -trimpath -o "$CTX/dbinspect" ./cmd/dbinspect )
+"$CTX/dbinspect" seed --db "$STATE_DIR/telemetry.db" --days 7 >/dev/null \
+    || { printf '遥测数据生成失败\n' >&2; exit 2; }
+
 cat > "$CTX/Dockerfile" <<EOF
 FROM alpine:3.20
 COPY ccl /usr/local/bin/ccl
@@ -87,7 +97,8 @@ docker build -q -t "$IMG" "$CTX" >/dev/null
 docker rm -f "$CTR" >/dev/null 2>&1 || true
 docker run -d --name "$CTR" -p "127.0.0.1:$PORT:4318" \
     --user "$(id -u):$(id -g)" \
-    -v "$DEMO_DIR/.claude/projects:/home/test/.claude/projects" "$IMG" >/dev/null
+    -v "$DEMO_DIR/.claude/projects:/home/test/.claude/projects" \
+    -v "$STATE_DIR:/home/test/.cc-launcher" "$IMG" >/dev/null
 
 cleanup() {
     if [ "${KEEP:-0}" != "1" ]; then

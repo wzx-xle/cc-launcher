@@ -80,9 +80,12 @@ func TestQueryStats_ByModel(t *testing.T) {
 }
 
 // TestQueryStats_ModelFilter 断言 model 过滤生效且 totals == 行和。
+//
+// **精确匹配**（usage-trend-combo-exact-filter）：model 过滤是等值匹配，
+// 不是子串 —— "deepseek" 不再命中 "deepseek-chat"。
 func TestQueryStats_ModelFilter(t *testing.T) {
 	dbPath := setupDimDB(t)
-	res, err := QueryStats(dbPath, Query{Model: "deepseek"})
+	res, err := QueryStats(dbPath, Query{Model: "deepseek-chat"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,10 +110,25 @@ func TestQueryStats_ModelFilter(t *testing.T) {
 	}
 }
 
+// TestQueryStats_ModelFilterIsExact 断言 model 过滤是**精确**匹配：前缀不再命中。
+//
+// 这条断言守着本次语义变更本身 —— 少了它，"精确匹配"退回到子串匹配时，
+// 没有任何测试会红（老测试用的就是子串值）。
+func TestQueryStats_ModelFilterIsExact(t *testing.T) {
+	dbPath := setupDimDB(t)
+	res, err := QueryStats(dbPath, Query{Model: "deepseek"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Sessions) != 0 {
+		t.Errorf("前缀 %q 不该命中任何 model（精确匹配），却拿到 %d 行", "deepseek", len(res.Sessions))
+	}
+}
+
 // TestQueryStats_ByModelAndFilter 断言 --by-model 与 --model 可组合。
 func TestQueryStats_ByModelAndFilter(t *testing.T) {
 	dbPath := setupDimDB(t)
-	res, err := QueryStats(dbPath, Query{ByModel: true, Model: "deepseek"})
+	res, err := QueryStats(dbPath, Query{ByModel: true, Model: "deepseek-chat"})
 	if err != nil {
 		t.Fatal(err)
 	}

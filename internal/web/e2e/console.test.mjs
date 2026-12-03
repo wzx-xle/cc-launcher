@@ -212,6 +212,96 @@ test('用量视图：所有按钮点一遍都不报错', async () => {
   assertNoErrors('用量视图筛选');
 });
 
+/* ensureChartVisible 保证趋势图是**可见**的（不是表格视图）。
+ *
+ * 为什么需要：前面的"遍历点按钮"用例会点掉「表格视图」开关 —— 那之后
+ * #trend 是 hidden 的，waitForSelector('#trend svg') 会一直等到超时
+ * （元素存在但不可见）。这不是图表坏了，是上一条用例留下的状态。 */
+async function ensureChartVisible() {
+  const hidden = await page.locator('#trend').evaluate((el) => el.hidden);
+  if (hidden) {
+    await page.click('#trend-toggle');
+    await page.waitForTimeout(400);
+  }
+  await page.waitForSelector('#trend svg', { timeout: 15000 });
+  await page.waitForTimeout(400);
+}
+
+test('用量趋势：柱与 cost 线在同一个面板（左右各一根轴）', async () => {
+  resetErrors();
+  await gotoView('usage');
+  await ensureChartVisible();
+
+  /* 轴标题：左 token / 右 cost —— 双轴必须各自说清是谁 */
+  const titles = await page.$$eval('#trend svg text.axis-title', (ts) => ts.map((t) => t.textContent));
+  assert.ok(titles.includes('token'), '趋势图左轴没有标 token：' + titles.join(','));
+  assert.ok(titles.includes('cost'), '趋势图右轴没有标 cost：' + titles.join(','));
+
+  /* 一个面板 = 一组网格线 = 左 3 个刻度 + 右 3 个刻度。
+     两个独立面板时左轴会有 6 个刻度、右轴 0 个 —— 这条断言守的就是"合并"。 */
+  const anchors = await page.$$eval('#trend svg text.tick', (ts) => ts.map((t) => t.getAttribute('text-anchor')));
+  const left = anchors.filter((a) => a === 'end').length;
+  const right = anchors.filter((a) => a === 'start').length;
+  assert.equal(left, 3, '左轴刻度数不对（应为 3）');
+  assert.equal(right, 3, '右轴刻度数不对（应为 3）');
+
+  /* 图例：4 个 token 系列 + cost（线型色标） */
+  const legend = await text('#legend');
+  for (const want of ['输入', '输出', '缓存写入', '缓存读取', 'cost']) {
+    assert.ok(legend.includes(want), '图例里没有 ' + want + '：' + legend);
+  }
+  assertNoErrors('趋势图渲染');
+});
+
+test('用量趋势：悬停柱子给出该桶的全部明细（不必精确落到某一段）', async () => {
+  resetErrors();
+  await gotoView('usage');
+  await ensureChartVisible();
+
+  const bars = page.locator('#trend .bar .hit');
+  const n = await bars.count();
+  assert.ok(n > 0, '趋势图没有柱子');
+
+  /* 悬停第 0 根柱子的**中段** —— 那里通常只有"缓存读取"一段，
+     旧的段级 tooltip 在这里只会给出"缓存读取"一个数。 */
+  const box = await bars.nth(0).boundingBox();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height * 0.5);
+  await page.waitForTimeout(300);
+
+  const tip = page.locator('#tooltip');
+  assert.equal(await tip.getAttribute('hidden'), null, '悬停柱子没出 tooltip');
+  const txt = await tip.innerText();
+  for (const want of ['输入', '输出', '缓存写入', '缓存读取', '总 token', 'cost', '会话数']) {
+    assert.ok(txt.includes(want), 'tooltip 缺「' + want + '」：' + txt);
+  }
+  assertNoErrors('趋势图悬停');
+});
+
+test('用量趋势：筛选是精确匹配（provider 前缀不再命中别的 provider）', async () => {
+  resetErrors();
+  await gotoView('usage');
+  await ensureChartVisible();
+
+  await page.fill('#f-provider', 'minimax');
+  await page.press('#f-provider', 'Enter');
+  await page.waitForTimeout(1200);
+  const exact = await page.$$eval('#sessions tbody tr td:nth-child(3)', (tds) =>
+    [...new Set(tds.map((t) => t.textContent.trim()))].filter(Boolean));
+  assert.deepEqual(exact, ['minimax'], 'provider=minimax 应只命中 minimax 本身，实际：' + exact.join(','));
+
+  /* 前缀不再命中 —— 精确匹配的核心断言 */
+  await page.fill('#f-provider', 'mini');
+  await page.press('#f-provider', 'Enter');
+  await page.waitForTimeout(1200);
+  const rows = await count('#sessions tbody tr');
+  assert.equal(rows, 0, 'provider=mini（只是前缀）不该命中任何行，实际 ' + rows + ' 行');
+
+  await page.fill('#f-provider', '');
+  await page.press('#f-provider', 'Enter');
+  await page.waitForTimeout(800);
+  assertNoErrors('趋势图筛选');
+});
+
 test('提供商视图：所有按钮点一遍都不报错', async () => {
   resetErrors();
   await gotoView('providers');
