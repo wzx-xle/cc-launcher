@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.26.0] - 2026-12-03 — web-session-console + sessions-prune-dry-run + session-start-time-spec
+
 ### Features
 - **网页控制台新增第四个视图「会话」**：列出 Claude Code 的历史会话（id / 标题 / 所属项目 / 体积 / 最后修改时间），支持三种删除粒度 —— 勾选单个会话、整项目目录、按时间阈值批量
   - **为什么要有**：历史会话**只涨不减**（本机实测 2026-11-27 已涨到 206 MB，单个最大 44.9 MB）。Claude Code 官方只给 `claude purge <path>`（整项目一刀切，连 `~/.claude.json` 条目和 file history 一起删）与 `claude rm <id>`（只管 `--bg` 启动的后台会话）——**普通历史会话既列不出来，也没法挑着删**
@@ -71,6 +73,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Docs
 - **`docs/web-console.md`**：视图表扩到四个、「能改什么，不能改什么（故意的）」表加会话删除这一项（会话记录**可列可删、不可编辑**）、新增「会话视图」一节（三种删除粒度 / 回收站与保留期 / 路径脱敏）
+- **`bump-scoop` skill 的 GitHub 访问方式描述**：原文写"靠全局 `insteadOf` 规则把 https 换成 ssh"，而**该规则已不存在**（2026-11-27 实测）—— 照做会连错远端、推到不存在的仓库。现改为：走**按 URL 匹配的 git proxy**（`http.https://github.com.proxy`），remote 保持 https URL，**别动全局 git 配置**
 
 ## [0.25.0] - 2026-11-27 — quota-ark-agent-plan + provider-jsonc-comments
 
