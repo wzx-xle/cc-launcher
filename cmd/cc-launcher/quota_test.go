@@ -282,6 +282,102 @@ func TestRunQuota_RefreshWithoutQuotaInterfaceMakesNoRequest(t *testing.T) {
 	}
 }
 
+// TestRunQuota_MissingCredentialIsNamed 断言：**认得出厂商但拿不到必需凭证**
+// 的 provider → 退出码 2，且消息里**点名缺哪一项**。
+//
+// 否则用户只看到"没有额度接口"，不知道该配什么 —— 这正是本轮要修的现象。
+func TestRunQuota_MissingCredentialIsNamed(t *testing.T) {
+	baseDir := quotaHome(t)
+	t.Setenv("VOLCENGINE_ACCESS_KEY_ID", "")
+	t.Setenv("VOLCENGINE_SECRET_ACCESS_KEY", "")
+
+	writeQuotaProvider(t, baseDir, "ark-x", map[string]any{
+		"env": map[string]any{
+			"ANTHROPIC_BASE_URL":   "https://ark.cn-beijing.volces.com/api/plan",
+			"ANTHROPIC_AUTH_TOKEN": "ark-inference-key",
+		},
+	})
+
+	stdout, stderr, code := captureQuotaRun(t, "--provider", "ark-x", "--json")
+	if code != 2 {
+		t.Fatalf("退出码 = %d, want 2 (stderr=%s)", code, stderr)
+	}
+	if strings.Contains(stdout, "dimensions") {
+		t.Errorf("失败时不该打印额度文档: %s", stdout)
+	}
+	if !strings.Contains(stderr, "access key") {
+		t.Errorf("stderr 应点名缺的凭证: %s", stderr)
+	}
+	if !strings.Contains(stderr, "secret key") {
+		t.Errorf("stderr 应点名缺的凭证: %s", stderr)
+	}
+}
+
+// TestRunQuota_ReportsFailureReason 断言：**没有额度记录**时，消息里带上
+// 最近一次刷新失败的原因（原来只有一句"还没有额度记录"）。
+func TestRunQuota_ReportsFailureReason(t *testing.T) {
+	baseDir := quotaHome(t)
+	st := quota.NewStore(baseDir)
+
+	// 造一个"刷过但失败"的 provider：条目里有失败原因、没有额度数据。
+	if err := st.SetPoolError("pool-x", []string{"minimax-x"}, "MiniMax 额度查询失败: no active token plan subscription", 1700000000); err != nil {
+		t.Fatal(err)
+	}
+
+	writeQuotaProvider(t, baseDir, "minimax-x", map[string]any{
+		"env": map[string]any{
+			"ANTHROPIC_BASE_URL":   "https://api.minimax.cn/anthropic",
+			"ANTHROPIC_AUTH_TOKEN": "sk-x",
+		},
+	})
+
+	_, stderr, code := captureQuotaRun(t, "--provider", "minimax-x", "--json")
+	if code != 1 {
+		t.Fatalf("退出码 = %d, want 1（没有额度记录）", code)
+	}
+	if !strings.Contains(stderr, "no active token plan subscription") {
+		t.Errorf("stderr 应带上失败原因: %s", stderr)
+	}
+}
+
+// TestRunQuota_OutputCarriesFailureReason 断言：**有额度数据**时，失败原因
+// 随文档一起给出（消费方不必去读数据文件就知道"这份数据为什么没更新"）。
+//
+// **为什么这条要单独测**：命令优先走 daemon 端点，而 daemon 可能还是旧版本
+// （文档里没有这个字段）—— 那时命令回落直读本地文件，走的正是这条路径。
+func TestRunQuota_OutputCarriesFailureReason(t *testing.T) {
+	baseDir := quotaHome(t)
+	st := quota.NewStore(baseDir)
+
+	used, limit := 30.0, 100.0
+	if err := st.Update("minimax-x", "minimax", "pool-x", []quota.Dimension{
+		{ID: "interval", Label: "5h", Kind: quota.KindWindow, Used: &used, Limit: &limit},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetPoolError("pool-x", []string{"minimax-x"}, "厂商限流", 1700000000); err != nil {
+		t.Fatal(err)
+	}
+
+	writeQuotaProvider(t, baseDir, "minimax-x", map[string]any{
+		"env": map[string]any{
+			"ANTHROPIC_BASE_URL":   "https://api.minimax.cn/anthropic",
+			"ANTHROPIC_AUTH_TOKEN": "sk-x",
+		},
+	})
+
+	stdout, stderr, code := captureQuotaRun(t, "--provider", "minimax-x", "--json")
+	if code != 0 {
+		t.Fatalf("退出码 = %d, want 0（stderr=%s）", code, stderr)
+	}
+	if !strings.Contains(stdout, "last_error") {
+		t.Errorf("输出应带上失败原因: %s", stdout)
+	}
+	if !strings.Contains(stdout, "厂商限流") {
+		t.Errorf("输出应带上失败原因的内容: %s", stdout)
+	}
+}
+
 // TestRunQuota_ProviderFromEnv 断言：provider 来自 CCL_PROVIDER 环境变量。
 func TestRunQuota_ProviderFromEnv(t *testing.T) {
 	baseDir := quotaHome(t)

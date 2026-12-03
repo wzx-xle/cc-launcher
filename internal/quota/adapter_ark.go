@@ -116,7 +116,14 @@ func (arkAdapter) Endpoint(baseURL string) (string, bool) {
 // 多个推理 API Key 共用同一个套餐配额。按 API key 分池会让同一份额度被查多次、
 // 存多份、还多消耗管控面的配额。
 //
-// **实测印证**：子账号 AK 与主账号 AK 查到的额度完全一致（额度挂在账号上）。
+// **"子账号 AK 与主账号 AK 查到的额度一致"不能当成"额度共享"的证据**：那次
+// 实测用的是**同一对**查询凭证去查两次——查的本来就是同一个账号，当然一致。
+// 它区分不了"额度挂在账号上"与"查的是同一个账号"。真正的依据是接口的形状：
+// 入参里没有 API key 的位置，签名里的 AK 只代表"调用者是谁"。
+//
+// **AK 即账号**：所以池键只含 AK 就够了——secret key 只是**签名用的那把密钥**，
+// 轮换它不改变账号，额度也就没变。把它塞进池键反而会让密钥轮换后的两个
+// provider 被拆成两个池、多查一次拿回同一份数据，白耗一次管控面配额。
 //
 // **没有 AK 时回退 API Key**：池键为空会把所有 provider 挤进同一个池。
 func (arkAdapter) PoolKey(p ProviderInfo) string {
@@ -124,6 +131,30 @@ func (arkAdapter) PoolKey(p ProviderInfo) string {
 		return p.AccessKey
 	}
 	return p.APIKey
+}
+
+// RequiredCredentials 返回方舟额度接口必需的凭证项：access key 与它的 secret。
+//
+// **为什么是这两项**：管控面的 GetAFPUsage 只认 Access Key 签名——推理 key
+// （`ark-…`）打过去会被拒（400 `InvalidAuthorization`）。
+//
+// **"没有 quota 块就不读环境变量"不归这里管**：那是刷新层的规则（凭据从哪来），
+// 这里只声明"需要什么"。
+func (arkAdapter) RequiredCredentials(p ProviderInfo) []Credential {
+	return []Credential{
+		{
+			Name:        "access key",
+			Description: "provider 配置的 quota.accessKey",
+			EnvVars:     []string{arkAccessKeyEnv},
+			Present:     func(p ProviderInfo) bool { return p.AccessKey != "" },
+		},
+		{
+			Name:        "secret key",
+			Description: "provider 配置的 quota.secretKey",
+			EnvVars:     []string{arkSecretKeyEnv},
+			Present:     func(p ProviderInfo) bool { return p.SecretKey != "" },
+		},
+	}
 }
 
 // arkUnit 是方舟额度的显示单位。
@@ -220,10 +251,14 @@ const arkFetchBody = "{}"
 func (arkAdapter) Fetch(ctx context.Context, p ProviderInfo) ([]Dimension, error) {
 	// 凭证检查在**这里**做，不在配置层：别的厂商的额度接口根本不用 AK/SK，
 	// "要不要 AK/SK、配全了没有"只有 adapter 知道。
+	//
+	// **这是兜底**：正常路径上，缺凭证的 provider 在解析阶段（Resolve）就被
+	// 判成"没有额度接口"了，根本走不到这里。所以这条消息**不提环境变量**——
+	// 这一层看不出 provider 配没配 quota 块，而没有 quota 块时环境变量兜底
+	// 是不生效的（说了会把用户引到一条走不通的路上）。
 	switch {
 	case p.AccessKey == "" && p.SecretKey == "":
-		return nil, fmt.Errorf("方舟额度查询需要 Access Key：请在 quota 块里配 accessKey / secretKey，或设环境变量 %s / %s",
-			arkAccessKeyEnv, arkSecretKeyEnv)
+		return nil, fmt.Errorf("方舟额度查询需要 Access Key：请在 provider 配置的 quota 块里配 accessKey / secretKey")
 	case p.AccessKey == "" || p.SecretKey == "":
 		return nil, fmt.Errorf("方舟额度查询的 Access Key 只配了一半（accessKey 与 secretKey 必须同时有）")
 	}

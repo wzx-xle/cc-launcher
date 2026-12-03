@@ -462,6 +462,63 @@ provider 的配置文件（`~/.cc-launcher/providers/<name>.json`）**支持注�
 
 **为什么值得写注释**：配置里最该被解释的就是那些需要外部知识才能填对的字段——「这个 accessKey 去哪申请」「这个 endpoint 是私有网关」「这个额度是账号级还是 key 级」。JSON 的语法不允许注释（写进去就是解析失败，provider 直接加载不了），于是这些信息**只存在于人的脑子里**。
 
+### 方舟（Agent Plan）配置示例
+
+方舟的额度接口**只认 Access Key 签名**，所以它比别的厂商多两行凭证。下面这份
+可以**直接照抄**（注释也照抄 —— 它们记的都是"从外面查不到的知识"）：
+
+```jsonc
+{
+  // 火山方舟 Agent Plan 个人版
+  //
+  // 【怎么申请 quota.accessKey / quota.secretKey】
+  //   查额度走的是管控面接口 GetAFPUsage，它**只认 Access Key 签名**——
+  //   env.ANTHROPIC_AUTH_TOKEN 那把 ark-… 是推理用的 key，打过去会被拒
+  //   （400 InvalidAuthorization）。
+  //
+  //   1) 火山引擎控制台 → 访问控制（IAM）→ 用户 → 创建用户（**子账号**）
+  //   2) 给它绑只读策略：策略管理里搜 "Ark"，用 ArkReadOnlyAccess /
+  //      ArkPlanUserAccess 之类；**别给 ArkFullAccess**（那是账号全权）
+  //   3) 用户详情 → AccessKey 管理 → 创建 AccessKey，拿到 AK / SK
+  //   4) 填到下面的 quota 块里
+  //
+  // 【为什么要子账号】
+  //   查额度是纯只读需求，主账号 AK 是**账号全权**（能建资源、改账单、买套餐）。
+  //   子账号 AK 泄露了也只能读额度。
+  //
+  // 【额度是账号级的，不是这把 key 的】
+  //   同一账号下所有推理 key 共用一个套餐配额，所以显示的用量是账号合计。
+  //
+  // 【不想明文落盘？】
+  //   **把下面两行删掉，但 quota 块要留着**（写成 "quota": {"source": "ark"}），
+  //   改用环境变量 VOLCENGINE_ACCESS_KEY_ID / VOLCENGINE_SECRET_ACCESS_KEY。
+  //   **整个 quota 块删掉的话环境变量不生效** —— 详见「quota 块」一节。
+  //   （改完要重启 ccl serve —— daemon 是常驻进程，环境变量在它启动时就固定了。）
+  "note": "火山方舟-AgentPlan",
+  "env": {
+    // Agent Plan 专用路径前缀（按量计费是 /api/v3，两者别混）
+    "ANTHROPIC_BASE_URL": "https://ark.cn-beijing.volces.com/api/plan",
+    // 推理凭证（与下面的 AK/SK 是两回事）
+    "ANTHROPIC_AUTH_TOKEN": "ark-xxx"
+  },
+  "quota": {
+    "source": "ark",
+    // 只读子账号的 Access Key（见文件头的申请步骤）
+    "accessKey": "AK…",
+    "secretKey": "SK…"
+  }
+}
+```
+
+**缺凭证时的表现**：这个 provider 按"**没有额度接口**"处理 —— 不参与刷新
+（不占厂商配额）、`ccl quota` 退出码 **2** 并点名缺 `access key`、网页上也不
+显示额度。补上凭证后自动恢复。
+
+> ⚠️ **别把 `quota` 块整个删掉来"表示我不需要查额度"**：那样 ccl 就没法区分
+> "这个 provider 不查额度"与"这个 provider 要查额度但缺凭证"——后者需要提示
+> 前者不需要。不查额度的正确做法是**把 base_url 换成认不出 adapter 的地址**
+> （或者干脆别用这个 provider）。
+
 **解析错误带行号**：
 
 ```
@@ -508,6 +565,24 @@ Claude Code。
 > 它的 hook 与它的子进程。不想明文落盘的话，用环境变量
 > `VOLCENGINE_ACCESS_KEY_ID` / `VOLCENGINE_SECRET_ACCESS_KEY` 兜底（**改完要
 > 重启 `ccl serve`**——daemon 是常驻进程，环境变量在它启动时就固定了）。
+
+> ⚠️ **用环境变量兜底时，`quota` 块必须留着**（哪怕是空的）：
+> ```json
+> "quota": {"source": "ark"}
+> ```
+> **整个 `quota` 块删掉的话，环境变量兜底不生效** —— 凭据只在"配了 quota 块
+> 且块里没填"的时候才从环境变量读。块都没有了，ccl 就不知道这个 provider
+> 是不是方舟的、该去哪里取凭证。
+>
+> **为什么不让环境变量在"没有 quota 块"时也生效**：进程环境里带的是**某一个
+> 账号**的凭证，而 provider 可能属于**另一个账号**（比如别人分享给你的推理
+> key）。拿自己账号的凭证去查，会把**自己账号的额度**显示成那个 provider 的
+> ——静默串数据，比明确失败糟糕得多。所以这条路上宁可失败并说清"缺 access
+> key"，也不给一个看起来正常、实则张冠李戴的数字。
+>
+> **缺凭证时的表现**：这个 provider 按"**没有额度接口**"处理 —— 不参与刷新
+> （不占厂商配额）、`ccl quota` 退出码 **2** 并点名缺哪一项、网页上也不显示
+> 额度。补上凭证后自动恢复。
 
 > ⚠️ **`quota.endpoint` 会把你的 API key 发给那个地址**。它是你自己的选择
 > （provider 配置本来就带端点与凭证），但配置前想清楚：这个地址是你信任的吗？

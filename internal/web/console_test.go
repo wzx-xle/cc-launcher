@@ -664,6 +664,81 @@ func TestAPIProviderQuota_ThreeStates(t *testing.T) {
 	}
 }
 
+// TestAPIProviderQuota_FieldNamesAreBidirectional 断言：额度响应的**字段名
+// 清单是双向契约** —— 多一个字段、少一个字段都红。
+//
+// 会话接口那次就是因为单向断言，实现多报了一个字段而没人发现。
+func TestAPIProviderQuota_FieldNamesAreBidirectional(t *testing.T) {
+	e := newConsoleServer(t)
+	e.writeProvider(t, "p1", quotaProviderContent("https://example.invalid/balance"))
+	used, limit := 30.0, 100.0
+	if err := e.store.Update("p1", "deepseek", "pool-1", []quota.Dimension{
+		{ID: "quota", Label: "USD", Kind: quota.KindQuota, Used: &used, Limit: &limit},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	base := []string{"provider", "found", "has_quota", "stale", "source", "fetched_at", "dimensions"}
+
+	t.Run("没有失败原因", func(t *testing.T) {
+		_, body := e.do(t, http.MethodGet, "/api/providers/p1/quota", nil, nil)
+		assertQuotaResponseKeys(t, body, base)
+	})
+
+	t.Run("有失败原因", func(t *testing.T) {
+		if err := e.store.SetPoolError("pool-1", []string{"p1"}, "厂商限流", 1700000000); err != nil {
+			t.Fatal(err)
+		}
+		_, body := e.do(t, http.MethodGet, "/api/providers/p1/quota", nil, nil)
+		assertQuotaResponseKeys(t, body, append(append([]string{}, base...), "last_error"))
+	})
+
+	t.Run("缺凭证", func(t *testing.T) {
+		e.writeProvider(t, "ark-x", `{
+		  "env": {
+		    "ANTHROPIC_BASE_URL": "https://ark.cn-beijing.volces.com/api/plan",
+		    "ANTHROPIC_AUTH_TOKEN": "ark-inference-key"
+		  }
+		}`)
+		t.Setenv("VOLCENGINE_ACCESS_KEY_ID", "")
+		t.Setenv("VOLCENGINE_SECRET_ACCESS_KEY", "")
+		_, body := e.do(t, http.MethodGet, "/api/providers/ark-x/quota", nil, nil)
+		assertQuotaResponseKeys(t, body, append(append([]string{}, base...), "no_quota_reason"))
+		var q quotaResponse
+		if err := json.Unmarshal(body, &q); err != nil {
+			t.Fatal(err)
+		}
+		if q.HasQuota {
+			t.Error("缺凭证的 provider 不该有额度接口")
+		}
+		if !strings.Contains(q.NoQuotaReason, "access key") {
+			t.Errorf("应点名缺的凭证: %q", q.NoQuotaReason)
+		}
+	})
+}
+
+// assertQuotaResponseKeys 断言响应 JSON 的键集**恰好等于**给定清单。
+func assertQuotaResponseKeys(t *testing.T, body []byte, want []string) {
+	t.Helper()
+	var m map[string]any
+	if err := json.Unmarshal(body, &m); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]bool{}
+	for k := range m {
+		got[k] = true
+	}
+	for _, k := range want {
+		if !got[k] {
+			t.Errorf("响应缺少字段 %q", k)
+		}
+		delete(got, k)
+	}
+	for k := range got {
+		t.Errorf("响应多了字段 %q——字段名清单是双向契约，多报也算破坏", k)
+	}
+}
+
 func TestAPIProviderQuota_NoQuotaInterface(t *testing.T) {
 	e := newConsoleServer(t)
 	// base_url 识别不出任何 adapter，且没配 quota 块 → 没有额度接口

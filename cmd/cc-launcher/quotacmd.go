@@ -207,7 +207,14 @@ func runQuota(args []string) error {
 		// **纯离线可判**：读 provider 配置就知道它没有额度接口。
 		// 退出码 2（正常状态，不是错误）——消费方据此回落到 Claude Code 自己的
 		// rate_limits。
-		fmt.Fprintf(os.Stderr, "提供商 %q 没有额度接口\n", name)
+		//
+		// **说清原因**：认得出厂商但拿不到必需凭证时（方舟缺 access key），
+		// 名字必须出现在消息里 —— 否则用户只看到"没有额度接口"，不知道该配什么。
+		if reason := ref.NoQuotaReason(); reason != "" {
+			fmt.Fprintf(os.Stderr, "提供商 %q 没有额度接口：%s\n", name, reason)
+		} else {
+			fmt.Fprintf(os.Stderr, "提供商 %q 没有额度接口\n", name)
+		}
 		quotaExitFn(2)
 		return nil
 	}
@@ -216,6 +223,8 @@ func runQuota(args []string) error {
 		dims      []quota.Dimension
 		source    string
 		fetchedAt int64
+		// lastError 是最近一次刷新失败的原因（成功刷新后为空）。
+		lastError string
 	)
 
 	// **优先走 daemon 端点**：daemon 在跑时，命令与状态栏拿到的是**同一份
@@ -232,7 +241,10 @@ func runQuota(args []string) error {
 		case quotaFetchGot:
 			return printQuotaResult(out, quota.IntervalOf(ref), *fl.asJSON)
 		case quotaFetchNoRecord:
-			fmt.Fprintf(os.Stderr, "还没有 %q 的额度记录（跑 `ccl serve` 或 `ccl quota --refresh` 抓一次）\n", name)
+			// **失败原因一并报出来**：用户看到的不该只是"还没有记录"——
+			// 真正的原因（限流 / 厂商报错）就在数据文件里躺着。
+			fmt.Fprintf(os.Stderr, "还没有 %q 的额度记录%s（跑 `ccl serve` 或 `ccl quota --refresh` 抓一次）\n",
+				name, failureSuffix(st, name))
 			quotaExitFn(1)
 			return nil
 		case quotaFetchNoInterface:
@@ -292,13 +304,15 @@ func runQuota(args []string) error {
 		}
 		entry, ok := file.EntryFor(name)
 		if !ok {
-			fmt.Fprintf(os.Stderr, "还没有 %q 的额度记录（跑 `ccl serve` 或 `ccl quota --refresh` 抓一次）\n", name)
+			fmt.Fprintf(os.Stderr, "还没有 %q 的额度记录%s（跑 `ccl serve` 或 `ccl quota --refresh` 抓一次）\n",
+				name, failureSuffix(st, name))
 			quotaExitFn(1)
 			return nil
 		}
 		dims = entry.Dimensions
 		source = entry.Source
 		fetchedAt = entry.FetchedAt
+		lastError = entry.LastError
 	}
 
 	// 组装对外文档（stale 判定在这里，命令与 daemon 端点共用同一份实现）。
@@ -306,14 +320,35 @@ func runQuota(args []string) error {
 		Source:     source,
 		Dimensions: dims,
 		FetchedAt:  fetchedAt,
+		LastError:  lastError,
 	}, time.Now())
 	if !ok {
-		fmt.Fprintf(os.Stderr, "还没有 %q 的额度记录（跑 `ccl serve` 或 `ccl quota --refresh` 抓一次）\n", name)
+		fmt.Fprintf(os.Stderr, "还没有 %q 的额度记录%s（跑 `ccl serve` 或 `ccl quota --refresh` 抓一次）\n",
+			name, failureSuffix(st, name))
 		quotaExitFn(1)
 		return nil
 	}
 
 	return printQuotaResult(out, quota.IntervalOf(ref), *fl.asJSON)
+}
+
+// failureSuffix 取出该 provider 最近一次刷新失败的原因，拼成消息的后缀。
+//
+// **为什么要在"还没有记录"这种消息里带上它**：那条消息原本只说"没数据"，
+// 而用户真正想知道的是"为什么没数据"（限流 / 厂商报错 / 认证失败）——
+// 原因就在数据文件的条目里，不说出来等于没有。
+//
+// 没有失败原因时返回空串（消息照旧）。
+func failureSuffix(st *quota.Store, name string) string {
+	file, err := st.Load()
+	if err != nil {
+		return ""
+	}
+	entry, ok := file.EntryFor(name)
+	if !ok || entry.LastError == "" {
+		return ""
+	}
+	return "：" + entry.LastError
 }
 
 // printQuotaResult 打印额度文档（JSON 或人看的表格）。

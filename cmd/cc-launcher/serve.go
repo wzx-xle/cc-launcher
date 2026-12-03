@@ -117,6 +117,23 @@ func runServe(args []string) error {
 	pidPath := filepath.Join(stateBaseDir, "daemon.pid")
 	dbPath := filepath.Join(stateBaseDir, "telemetry.db")
 
+	// **daemon 自己把日志写进状态目录**（~/.cc-launcher/serve.log）。
+	//
+	// **为什么不能靠"启动方重定向 stdout"**：自动拉起的 daemon 确实把 stdout
+	// 接到了 serve.log（见 probe.go），但**手动启动**的（`ccl serve`、nohup、
+	// systemd）走的是启动方自己的重定向 —— 日志落在哪全看启动方。本机实测：
+	// 手动起的 daemon 把日志写到了 /tmp/ccl-daemon.log，而 /tmp 里的东西迟早
+	// 被清 → "出问题想看日志"时已经没了。
+	//
+	// **stdout/stderr 不动**：启动方想收集 stdout（systemd 的 journal 等）就
+	// 照样收得到；这里只把**标准 logger** 的输出接到状态目录。
+	//
+	// 打开失败不阻断 daemon（降级成"日志只走 stdout"）。
+	if logFile, err := openServeLog(); err == nil {
+		log.SetOutput(logFile)
+		defer logFile.Close()
+	}
+
 	// 写 pidfile（写 .tmp 再 rename 防半写状态）。
 	if err := writePidfile(pidPath); err != nil {
 		return fmt.Errorf("写 pidfile 失败: %w", err)

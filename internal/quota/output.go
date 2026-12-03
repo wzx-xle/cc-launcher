@@ -10,6 +10,7 @@ import "time"
 //   - fetched_at 让消费方不必读数据文件就知道数据多旧
 //   - stale 由 ccl 判定（消费方不必自己算阈值）
 //   - dimensions 每个维度省略自己没有的字段（不写 null）
+//   - last_error 让消费方知道"这份数据为什么没更新"（没有则不出现）
 //
 // **为什么住在 internal/quota 而不是 cmd 层**：`ccl quota` 命令与 daemon 的
 // 只读额度端点必须给出**同一份文档**——两份 stale 判定迟早分叉（阈值、容忍
@@ -20,6 +21,11 @@ type Output struct {
 	Stale      bool        `json:"stale"`
 	FetchedAt  int64       `json:"fetched_at"`
 	Dimensions []Dimension `json:"dimensions"`
+	// LastError 是最近一次刷新失败的原因（没有失败记录时不出现这个字段）。
+	//
+	// **它只在有额度数据时随文档给出**：从没抓到过的 provider 没有文档可给
+	// （命令退出码 1 / 端点 404），那里的原因走**消息**（stderr / 404 的正文）。
+	LastError string `json:"last_error,omitempty"`
 }
 
 // BuildOutput 组装一份对外的额度输出。
@@ -49,6 +55,7 @@ func BuildOutput(ref ProviderRef, entry Entry, now time.Time) (Output, bool) {
 		Stale:      age > interval+StaleTolerance,
 		FetchedAt:  entry.FetchedAt,
 		Dimensions: dims,
+		LastError:  entry.LastError,
 	}, true
 }
 

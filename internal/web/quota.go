@@ -27,6 +27,14 @@ type quotaResponse struct {
 	Source     string            `json:"source"`
 	FetchedAt  int64             `json:"fetched_at"`
 	Dimensions []quota.Dimension `json:"dimensions"`
+	// LastError 是最近一次刷新失败的原因（没有则不出现这个字段）。
+	//
+	// **它与 Found 无关**：Found=false 时它照样可能带着原因（厂商一直报错，
+	// 从没采到过额度）——那正是用户最需要看到"为什么"的时候。
+	LastError string `json:"last_error,omitempty"`
+	// NoQuotaReason 是"没有额度接口"的原因（认得出厂商但拿不到必需凭证时）。
+	// 它让页面能说出**该配什么**，而不只是"没有额度接口"。
+	NoQuotaReason string `json:"no_quota_reason,omitempty"`
 }
 
 // refreshTimeout 是手动刷新额度的超时上限。
@@ -63,10 +71,11 @@ func (s *Server) handleAPIProviderQuota(w http.ResponseWriter, r *http.Request) 
 	}
 	if !hasQuota {
 		writeJSON(w, http.StatusOK, quotaResponse{
-			Provider:   name,
-			Found:      false,
-			HasQuota:   false,
-			Dimensions: []quota.Dimension{},
+			Provider:      name,
+			Found:         false,
+			HasQuota:      false,
+			Dimensions:    []quota.Dimension{},
+			NoQuotaReason: ref.NoQuotaReason(),
 		})
 		return
 	}
@@ -93,13 +102,16 @@ func (s *Server) handleAPIProviderQuota(w http.ResponseWriter, r *http.Request) 
 		dims = []quota.Dimension{}
 	}
 	writeJSON(w, http.StatusOK, quotaResponse{
-		Provider:   name,
-		Found:      true,
+		Provider: name,
+		// **Found = 有没有采到过额度**（FetchedAt > 0）：失败的 provider 也会
+		// 有条目（为了记下失败原因），但它没有额度数据 —— 说"采到了"是骗人。
+		Found:      entry.FetchedAt > 0,
 		HasQuota:   true,
 		Stale:      isStale(entry.FetchedAt, ref),
 		Source:     entry.Source,
 		FetchedAt:  entry.FetchedAt,
 		Dimensions: dims,
+		LastError:  entry.LastError,
 	})
 }
 

@@ -245,6 +245,14 @@ const (
 //
 // **优先级：quota 块 > 进程环境变量**。
 //
+// **"没有 quota 块"（c == nil）→ 一律返回空，不读环境变量**：进程环境里带的是
+// **某一个账号**的凭证，而 provider 可能属于**另一个账号**（比如别人分享给你
+// 的推理 key）。拿自己账号的凭证去查，会把**自己账号的额度**显示成那个
+// provider 的 —— 静默串数据，比明确失败糟糕得多。
+//
+// **所以：用环境变量兜底时，`quota` 块必须留着**（哪怕是空的
+// `"quota": {"source": "ark"}`），只把块里的 accessKey / secretKey 留空。
+//
 // **只配一半不算错误**：别的厂商的额度接口根本不用 AK/SK（配了 accessKey
 // 没配 secretKey 对它们无害），所以"要不要 AK/SK、配全了没有"必须由
 // **adapter** 判断——它才知道自己需不需要这两个值。
@@ -308,6 +316,91 @@ type ProviderRef struct {
 	Model string
 	// Env 是 provider 的 env 块（代理设置从这里取）。
 	Env map[string]string
+	// MissingCredentials 列出这个 provider **拿不到**的必需凭证（空 = 齐备，
+	// 或这个厂商的额度接口本来就不需要额外凭证）。
+	//
+	// **非空 = 这个 provider 没有额度接口**：它认得出厂商，但拿不到查额度
+	// 必需的凭证 → 每轮都会白查一次（且必然失败）→ 不参与刷新，界面上也说清
+	// 缺哪一项。
+	MissingCredentials []Credential
+}
+
+// NoQuotaReason 返回"这个 provider 没有额度接口"的原因。
+//
+// **空串 = 它本来就不属于有额度接口的厂商**（base_url 识别不出任何 adapter）；
+// 非空 = 认得出厂商但拿不到必需凭证，值是给用户看的原因。
+func (r ProviderRef) NoQuotaReason() string {
+	if len(r.MissingCredentials) == 0 {
+		return ""
+	}
+	return credentialHint(r, r.MissingCredentials)
+}
+
+// errMissingCredential 表示"认得出额度接口，但拿不到必需凭证"。
+//
+// **它是 ErrNoQuotaInterface 的一种**（errors.Is 成立）——命令层据此返回退出码
+// 2（正常状态，不是错误），而它自己多带一条"缺哪一项"的原因。
+type errMissingCredential struct {
+	Missing []Credential
+	Reason  string
+}
+
+func (e *errMissingCredential) Error() string { return e.Reason }
+
+// Is 让它被当成 ErrNoQuotaInterface（errors.Is 走这条）。
+func (e *errMissingCredential) Is(target error) bool { return target == ErrNoQuotaInterface }
+
+// missingCredentials 算出这个 provider 拿不到哪些必需凭证。
+//
+// **判据是"adapter 需要的额外凭证拿不拿得到"，不是"有没有 quota 块"**：
+// MiniMax / DeepSeek / New API 的额度接口只需要推理 key，没有 quota 块也有
+// 额度——一刀切"没 quota 块就不显示额度"会把它们的额度抹掉。
+//
+// **凭据的值从 ProviderInfo 取**（providerInfo 已按"quota 块优先、环境变量
+// 兜底、没有 quota 块不读环境变量"的规则填好 AccessKey / SecretKey）。
+func missingCredentials(ad Adapter, ref ProviderRef) []Credential {
+	cr, ok := ad.(Credentialer)
+	if !ok {
+		return nil
+	}
+	p := ref.providerInfo("")
+	var missing []Credential
+	for _, c := range cr.RequiredCredentials(p) {
+		if c.Present == nil || c.Present(p) {
+			continue
+		}
+		missing = append(missing, c)
+	}
+	return missing
+}
+
+// credentialHint 给出缺凭证时的人话说明。
+//
+// **"没有 quota 块"与"有 quota 块但没填"要分开说**：前者靠环境变量兜底是
+// **无效**的（没有 quota 块 → Credentials() 直接返回空 → 根本不读环境变量），
+// 说"或设环境变量"会把用户引到一条走不通的路上。
+func credentialHint(ref ProviderRef, missing []Credential) string {
+	names := make([]string, 0, len(missing))
+	for _, c := range missing {
+		names = append(names, c.Name)
+	}
+	who := strings.Join(names, "、")
+	if ref.Config == nil {
+		// 没有 quota 块 → 只能靠"加上 quota 块并填凭证"这一条路。
+		return fmt.Sprintf("缺 %s：请加上 quota 块并填入对应的凭证", who)
+	}
+	// 有 quota 块 → 两条路：填进配置，或留空改用环境变量。
+	envs := make([]string, 0, len(missing))
+	for _, c := range missing {
+		if len(c.EnvVars) > 0 {
+			envs = append(envs, c.EnvVars[0])
+		}
+	}
+	if len(envs) == 0 {
+		return fmt.Sprintf("缺 %s：请在 provider 配置的 quota 块里填入", who)
+	}
+	return fmt.Sprintf("缺 %s：请在 provider 配置的 quota 块里填入，或留空并设置环境变量 %s",
+		who, strings.Join(envs, " / "))
 }
 
 // ParseConfig 解析 provider 配置里的 `quota` 块。
@@ -507,16 +600,46 @@ func refFromConfig(name string, cfg map[string]any) (ProviderRef, bool) {
 			return ref, true
 		}
 		ref.Config = qc
+		// **认得出厂商但拿不到必需凭证 → 没有额度接口**：它每轮都会白查一次
+		// （且必然失败）。source 写错时不在这里判——留给 Resolve 报"未知 source"。
+		if ad, ok := quotaAdapterFor(ref.Config, ref.BaseURL); ok {
+			ref.MissingCredentials = missingCredentials(ad, ref)
+			if len(ref.MissingCredentials) > 0 {
+				return ref, false
+			}
+		}
 		return ref, true
 	}
 
 	// 没配 quota 块 → 靠 base_url 识别（MiniMax / DeepSeek）。
+	//
+	// **方舟也在识别范围内**，但它没有 AK/SK 就查不了额度 → 同样按"没有额度
+	// 接口"处理（缺哪一项由 MissingCredentials 带着）。
 	if ref.BaseURL != "" {
-		if _, ok := DetectAdapter(ref.BaseURL); ok {
+		if ad, ok := DetectAdapter(ref.BaseURL); ok {
+			ref.MissingCredentials = missingCredentials(ad, ref)
+			if len(ref.MissingCredentials) > 0 {
+				return ref, false
+			}
 			return ref, true
 		}
 	}
 	return ref, false
+}
+
+// quotaAdapterFor 认出 provider 的额度 adapter。
+//
+// 两条路：provider 配置里的 quota.source（显式），否则按 base_url 识别（兜底）。
+func quotaAdapterFor(cfg *Config, baseURL string) (Adapter, bool) {
+	if cfg != nil && cfg.Source != "" {
+		ad, ok := AdapterByName(cfg.Source)
+		return ad, ok
+	}
+	if baseURL == "" {
+		return nil, false
+	}
+	ad, ok := DetectAdapter(baseURL)
+	return ad, ok
 }
 
 // valueToString 把 env 块里的值转成字符串（非字符串 → 尽力转）。
@@ -568,6 +691,12 @@ func (r ProviderRef) Resolve() (Adapter, string, error) {
 	endpoint, ok := ad.Endpoint(r.BaseURL)
 	if !ok {
 		return nil, "", fmt.Errorf("%s adapter 无法从 base_url %q 推导额度端点", ad.Name(), r.BaseURL)
+	}
+	// **必需凭证拿不到 → 没有额度接口**：认得出厂商，但这个 provider 永远查不
+	// 出额度（凭证不在配置里、也没有环境变量兜底）→ 不请求、不进池，
+	// 并说清缺哪一项。
+	if missing := missingCredentials(ad, r); len(missing) > 0 {
+		return nil, "", &errMissingCredential{Missing: missing, Reason: credentialHint(r, missing)}
 	}
 	return ad, endpoint, nil
 }
@@ -757,7 +886,13 @@ func RefreshAll(ctx context.Context, refs []ProviderRef, st *Store, logf func(fo
 
 		ad, endpoint, err := ref.Resolve()
 		if err != nil {
-			if !errors.Is(err, ErrNoQuotaInterface) {
+			// 缺凭证：这是**用户能改**的事 → 单独记一行（说清缺哪一项），
+			// 别混进"跳过"的噪音里。
+			var mc *errMissingCredential
+			switch {
+			case errors.As(err, &mc):
+				logf("provider %s 没有额度接口：%s", ref.Name, mc.Reason)
+			case !errors.Is(err, ErrNoQuotaInterface):
 				logf("provider %s 跳过: %v", ref.Name, err)
 			}
 			continue
@@ -953,9 +1088,17 @@ func RefreshAll(ctx context.Context, refs []ProviderRef, st *Store, logf func(fo
 		}
 		throttle.Mark(j.endpoint)
 
-		dims, err := j.adapter.Fetch(ctx, j.ref.providerInfo(j.endpoint))
+		p := j.ref.providerInfo(j.endpoint)
+		dims, err := j.adapter.Fetch(ctx, p)
 		if err != nil {
 			res.Failed++
+			// **失败原因落盘**：写进该池所有成员的条目 → `ccl quota`、只读端点、
+			// web 控制台都能看到（原来只在日志里，而日志可能被清，也可能用户
+			// 根本找不到 —— 于是只剩一句"额度没更新"）。
+			if werr := st.SetPoolError(pool, poolMembers[pool], err.Error(), now.Unix(),
+				p.APIKey, p.AccessKey, p.SecretKey); werr != nil {
+				logf("写额度池 %s 的失败原因失败: %v", poolLabel(pool), werr)
+			}
 			// **429 → 退避**（持久化，按**厂商**）：不在这一轮硬打，也不让下一轮
 			// 接着打；同厂商的其它池一起暂停（厂商限的是账号/出口 IP）。
 			var rl *RateLimitError
@@ -1037,8 +1180,15 @@ func RefreshOne(ctx context.Context, ref ProviderRef, st *Store) ([]Dimension, e
 		}
 	}
 
-	dims, err := ad.Fetch(ctx, ref.providerInfo(endpoint))
+	p := ref.providerInfo(endpoint)
+	dims, err := ad.Fetch(ctx, p)
 	if err != nil {
+		// **失败原因落盘**（与 RefreshAll 同一条路）：手动刷失败后，界面上要能
+		// 看到"为什么没更新"，而不只是日志里的一句。
+		if werr := st.SetPoolError(pool, []string{ref.Name}, err.Error(), time.Now().Unix(),
+			p.APIKey, p.AccessKey, p.SecretKey); werr != nil {
+			log.Printf("quota: 写额度池 %s 的失败原因失败: %v", poolLabel(endpoint), werr)
+		}
 		var rl *RateLimitError
 		if errors.As(err, &rl) {
 			vKey := VendorBackoffKey(endpoint)

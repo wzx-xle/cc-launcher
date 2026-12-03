@@ -37,7 +37,7 @@ The daemon MUST mark every answer of the endpoint with a header that identifies 
 
 ### Requirement: the endpoint reports the quota in the same document as the quota command
 
-The document the endpoint returns MUST carry the same fields as the document the quota command prints: the provider's name, the source that produced the quota, whether the quota is stale, the time at which the quota was fetched, and the list of dimensions.
+The document the endpoint returns MUST carry the same fields as the document the quota command prints: the provider's name, the source that produced the quota, whether the quota is stale, the time at which the quota was fetched, the reason of the most recent failed refresh of that provider, and the list of dimensions.
 
 The endpoint MUST reach the same verdict on staleness as the quota command reaches for the same provider, because both MUST derive it from the same recorded fetch time and the same refresh interval of that provider, including the fallback to 60 seconds when that interval cannot be read.
 
@@ -60,6 +60,10 @@ The endpoint MUST read the quota from the local data file, through the same read
 #### Scenario: a provider without a recorded quota is reported as absent
 - **WHEN** the endpoint is asked for a provider that has no recorded quota
 - **THEN** the endpoint reports that no quota is recorded for it
+
+#### Scenario: the failure reason is reported
+- **WHEN** the endpoint serves a provider whose recorded quota carries the reason of its most recent failed refresh
+- **THEN** the document it returns carries that reason, exactly as the quota command reports it
 
 ### Requirement: ccl delivers the location of the quota endpoint to consumers as CCL_QUOTA_URL
 

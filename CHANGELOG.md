@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixes
+- **缺凭证的 provider 不再被当成"有额度接口"**：火山方舟的额度接口只认 Access Key 签名，而 provider 的 `quota` 块里没配 AK/SK 时，ccl 仍会按 base_url 认出方舟 adapter → **每轮都去查一次、每次都失败**，界面上却只说"还没有额度记录"（web 说 `has_quota: true` + `found: false`），三个界面没有一个说清原因。现在：adapter 声明自己需要的额外凭证，解析阶段就判定拿不拿得到 —— 拿不到时按**没有额度接口**处理（不参与刷新、不占厂商配额），`ccl quota` 退出码 2 并**点名缺哪一项**（"缺 access key、secret key：请加上 quota 块并填入对应的凭证"），web 控制台多一个 `no_quota_reason` 字段说清该配什么
+  - **判据是"adapter 必需的凭证拿不拿得到"，不是"有没有 quota 块"**：MiniMax / DeepSeek / New API 没有 quota 块也有额度（它们只需推理 key），一刀切会把它们的额度抹掉
+  - **"没有 quota 块"时环境变量兜底不生效**（`Config.Credentials()` 在没有配置对象时直接返回空，根本不去读环境变量）—— 进程环境里带的是**某一个账号**的凭证，而 provider 可能属于**另一个账号**（比如别人分享给你的推理 key），拿它去查会把**自己账号的额度**显示成那个 provider 的。宁可明确失败，不静默串数据
+  - **补上凭证后自动恢复**：数据文件里的旧条目不删（既有契约"刷新失败者的条目 MUST 保留"），下一次刷新就回来了
+- **daemon 的日志改由 daemon 自己写进状态目录**（`~/.cc-launcher/serve.log`）：自动拉起的 daemon 早就把 stdout 接到了 serve.log，但**手动启动**的（`ccl serve` / nohup / systemd）走启动方自己的重定向 —— 日志落在哪全看启动方。本机实测：手动起的 daemon 把日志写到了 `/tmp/ccl-daemon.log`，而 `/tmp` 里的东西迟早被清 → "出问题想看日志"时已经没了。`daemon-lifecycle` 里"ccl serve records its log to a local file"这条**既有 requirement** 早就要求日志写在状态目录，现在实现补上了（**stdout/stderr 不动** —— systemd 的 journal 照样收得到）
+
+### Features
+- **额度刷新失败的原因现在能被看到**（原来只在 daemon 日志里，而日志会被清、也可能根本找不到 → 用户只看到"额度没更新"，不知道是限流、厂商报错还是认证失败）：失败原因写进数据文件的条目（`last_error` / `last_error_at`），`ccl quota --json`、daemon 只读端点与 web 控制台都能拿到
+  - **从没成功过的 provider 也会补建条目**：厂商一直报错的 provider 原先连条目都没有 → 失败原因无处可落，界面上仍然只剩一句"没数据"。补建的条目**只有原因、没有额度数据**（`fetched_at` 为 0、维度为空），不会被当成"采到过额度"
+  - **失败时旧数据保留**（既有契约），下一次成功刷新**清掉**原因
+  - **写入前剔除密钥材料并截断到 500 字符**：厂商的报错可能把请求内容回显出来
+  - **"没有额度记录"的退出码契约不变**（仍是 1），但消息里带上原因 —— 改退出码会破坏消费方的分流
+
+### Tests
+- **新增 `internal/quota/credential_test.go`**：只有方舟声明额外凭证；凭证项里**不含密钥材料**（只有名称与"去哪配"）；缺 AK / 只配一半 → 判定为没有额度接口且**不发请求、不进池**；MiniMax / DeepSeek **没有 quota 块**依然有额度；**没有 quota 块**时环境变量**不生效**（防静默串数据）；配了 quota 块时环境变量能兜底
+- **新增 `internal/quota/failure_test.go`**：失败原因落盘 / 旧数据保留 / 成功即清空；失败原因**不含密钥材料**、**压成一行**、**截断到 500 字符**；对外文档的**字段名清单是双向契约**（多一个少一个都红 —— 会话接口那次就是因为单向"包含"断言，实现多报了一个字段而没人发现）
+- **新增 `cmd/cc-launcher/serve_log_test.go`**：daemon 的日志写在状态目录、**追加**（重启不抹掉上一轮）、**0600 仅用户可读**、**超限截断**
+- **新增命令层与 web 层用例**：缺凭证 → 退出码 2 且**点名缺哪一项**；失败原因随文档给出 / 随"没有记录"的消息给出；web 响应的字段名双向契约 + `no_quota_reason`
+
+### Docs
+- **`docs/provider-quota.md`**：补「**用环境变量兜底时 `quota` 块必须留着**」（整个块删掉 → 环境变量兜底**不生效**）与「缺凭证时按没有额度接口处理」；新增**带注释的完整方舟配置示例**（可直接照抄：申请步骤、为什么要子账号、额度是账号级的都写在注释里）
+
+### OpenSpec
+- **归档 `quota-credential-visibility` change**（`openspec/changes/archive/2026-12-03-quota-credential-visibility/`）：`provider-quota` spec **新建 1 条 + 改写 3 条**（新增「**拿不到必需凭证的 provider 按没有额度接口处理**」；改写方舟鉴权那条的"缺 access key"场景、存储那条（条目记失败原因）、命令那条（输出与消息带原因））；`quota-read-endpoint` spec **改写 1 条**（端点文档与命令同源同构，都带失败原因）
+
 ## [0.26.0] - 2026-12-03 — web-session-console + sessions-prune-dry-run + session-start-time-spec
 
 ### Features

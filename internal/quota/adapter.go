@@ -64,6 +64,42 @@ type ProviderInfo struct {
 	Env map[string]string
 }
 
+// Credential 是厂商额度接口需要的一项凭证。
+//
+// **只有名称与"怎么判断拿没拿到"，没有值**：这一项会被写进错误消息、界面提示
+// 与日志——把凭证值放进来的那一刻，它就有了一条不受控的泄露路径。
+type Credential struct {
+	// Name 是凭证的名称（给人看，如 "access key"）。
+	Name string
+	// Description 说明这一项去哪配（报给用户时一并给出）。
+	Description string
+	// EnvVars 是这一项的环境变量名（没有则为空）。
+	//
+	// **它只在 provider 配了 quota 块时才有意义**：没有 quota 块时
+	// Credentials() 根本不读环境变量（那是刷新层的规则）。
+	EnvVars []string
+	// Present 判断这一项在当前 provider 上拿不拿得到。
+	//
+	// **它是函数而不是布尔值**：拿没拿到取决于 provider 的配置与环境变量，
+	// 而那些是运行期才知道的。
+	Present func(p ProviderInfo) bool
+}
+
+// Credentialer 是**可选**接口：厂商的额度接口需要 provider 的 API key 之外的
+// 凭证时实现它（火山引擎方舟要 access key + secret key）。
+//
+// **为什么不改 Adapter 主接口**：改主接口会让已有 adapter 全部要动
+// （破坏性），而实际只有需要它的厂商才需要——用类型断言取，拿不到就表示
+// 不需要额外凭证。与 PoolKeyer 是同一个教训。
+type Credentialer interface {
+	// RequiredCredentials 返回查询额度所必需的凭证项；空列表表示不需要额外凭证。
+	//
+	// **返回的是"需要什么"，不是"拿到了什么"**：拿没拿到由刷新层判定（凭据
+	// 的来源在 provider 配置与环境变量两处，且 provider 没配 quota 块时
+	// 不读环境变量——那是刷新层的规则，不是 adapter 的）。
+	RequiredCredentials(p ProviderInfo) []Credential
+}
+
 // adapters 是内置 adapter 注册表。加一个厂商 = 一个新文件 + 这里加一行。
 var adapters = []Adapter{
 	minimaxAdapter{},

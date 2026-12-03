@@ -347,6 +347,8 @@ The data file MUST NOT contain the API key in plain text. When it identifies whi
 
 The data file MUST NOT keep an entry for a provider that no longer exists, and MUST keep the entry of a provider whose latest refresh failed.
 
+The data file MUST record the reason of the most recent failed refresh of a provider, so that a consumer that reads the file can tell why the quota of that provider was not updated. That reason MUST NOT carry the provider's access key or secret key, and MUST be truncated to a bounded length so that a verbose response body cannot grow the file without bound.
+
 #### Scenario: the data file records when the quota was fetched
 - **WHEN** ccl records the quota of a provider
 - **THEN** the recorded entry carries the time at which that quota was fetched
@@ -363,6 +365,18 @@ The data file MUST NOT keep an entry for a provider that no longer exists, and M
 - **WHEN** a provider that was recorded in the data file no longer exists
 - **THEN** ccl stops recording an entry for it
 
+#### Scenario: the data file records why a refresh failed
+- **WHEN** the refresh of a provider fails and ccl keeps that provider's entry
+- **THEN** the recorded entry carries the reason of that failure and the time at which it happened
+
+#### Scenario: a provider that never succeeded still records the reason
+- **WHEN** the refresh of a provider fails and that provider has no recorded quota yet
+- **THEN** the recorded entry of that provider carries the reason of the failure and carries no quota data
+
+#### Scenario: a successful refresh clears the recorded reason
+- **WHEN** the refresh of a provider succeeds after an earlier failure
+- **THEN** the recorded entry of that provider carries no failure reason
+
 ### Requirement: ccl reports the quota through a command that reads the local data file
 
 ccl MUST provide a command that reports the quota of a provider. The command MUST read the recorded quota from the local data file — either by reading that file itself, or by asking the daemon, which reads that same file — and MUST NOT make a request to the quota interface itself.
@@ -377,7 +391,9 @@ The command MUST report whether the quota it returns is stale, by comparing the 
 
 The command MUST report the time at which the quota it returns was fetched, so that a consumer can tell how old the data is without consulting the data file.
 
-When the provider has no quota interface, the command MUST exit with status 2 and MUST NOT print a quota document. When no quota has been recorded for the provider, the command MUST exit with status 1 and MUST NOT print a quota document. Only a successful report MUST exit with status 0.
+The command MUST report the reason of the most recent failed refresh of that provider when one is recorded, so that the reason is visible to a consumer without consulting the data file.
+
+When the provider has no quota interface, the command MUST exit with status 2 and MUST NOT print a quota document. When the provider has no quota interface because a required credential could not be obtained, the command MUST name that credential in the message it prints. When no quota has been recorded for the provider, the command MUST exit with status 1 and MUST NOT print a quota document, and the message it prints MUST carry the reason of the most recent failed refresh when one is recorded. Only a successful report MUST exit with status 0.
 
 A missing quota MUST NOT prevent the launch of Claude Code, and MUST NOT affect the provider's own configuration.
 
@@ -400,6 +416,10 @@ A missing quota MUST NOT prevent the launch of Claude Code, and MUST NOT affect 
 #### Scenario: a provider without a quota interface exits with status 2
 - **WHEN** the command runs for a provider that has no quota interface
 - **THEN** it exits with status 2 and prints no quota document
+
+#### Scenario: a provider whose credential is missing is named
+- **WHEN** the command runs for a provider that has no quota interface because its access key could not be obtained
+- **THEN** it exits with status 2 and its message names the access key that is missing
 
 #### Scenario: a provider without a recorded quota exits with status 1
 - **WHEN** the command runs for a provider that has no recorded quota
@@ -432,6 +452,10 @@ A missing quota MUST NOT prevent the launch of Claude Code, and MUST NOT affect 
 #### Scenario: both paths agree on the document
 - **WHEN** the daemon serves a provider's quota and the quota command runs for that same provider
 - **THEN** the document the command prints carries the same fields and the same stale verdict as the document the daemon serves
+
+#### Scenario: the failure reason is reported
+- **WHEN** the recorded quota of a provider carries the reason of its most recent failed refresh
+- **THEN** the command's output carries that reason
 
 ### Requirement: ccl can refresh a provider's quota on demand
 
@@ -663,7 +687,7 @@ ccl MUST NOT take the access key from the provider's `env` block, because that b
 
 ccl MUST NOT include the access key or its secret in an error message.
 
-ccl MUST report a missing access key as a failure that names the missing configuration, so that the user knows which credential to provide.
+ccl MUST report a provider that carries no access key as having no quota interface rather than as a failed query, naming the missing configuration, so that the user knows which credential to provide.
 
 A failure to authenticate MUST leave the previously recorded quota of that provider in place.
 
@@ -685,7 +709,11 @@ A failure to authenticate MUST leave the previously recorded quota of that provi
 
 #### Scenario: no access key is available
 - **WHEN** neither the provider's quota configuration nor the environment carries an access key
-- **THEN** ccl reports that the access key is missing and keeps the previously recorded quota
+- **THEN** ccl reports that the provider has no quota interface, names the missing access key, keeps the previously recorded quota, and makes no request to the quota interface
+
+#### Scenario: half of the credential pair is available
+- **WHEN** the provider's quota configuration carries an access key but no secret key, or a secret key but no access key
+- **THEN** ccl reports that the provider has no quota interface, names the missing half of the pair, and makes no request to the quota interface
 
 #### Scenario: a temporary access key carries its session token
 - **WHEN** the access key comes with a session token
@@ -694,4 +722,36 @@ A failure to authenticate MUST leave the previously recorded quota of that provi
 #### Scenario: a rejected signature is reported as such
 - **WHEN** the quota interface rejects the signature of the request
 - **THEN** ccl reports the failure with the interface's own reason, and reports no used percentage for the provider in that cycle
+
+### Requirement: ccl reports a provider whose required quota credentials are missing as having no quota interface
+
+ccl MUST determine, before it queries a quota interface, whether the provider can supply the credentials that the selected adapter requires beyond the provider's API key, and MUST report a provider that cannot supply them as having no quota interface.
+
+The credentials that an adapter requires MUST be declared by that adapter itself, so that a provider whose interface needs nothing beyond its API key keeps its quota even when it declares no quota configuration object. A provider that declares no quota configuration object MUST NOT be treated as lacking credentials merely for that reason.
+
+A provider that cannot supply the required credentials MUST NOT be queried, and MUST NOT occupy a quota pool: the interface of that vendor is not asked at all, so that a provider that can never be queried does not consume the interface's quota and does not turn into a recurring failure.
+
+The report MUST name the credential that is missing, and MUST tell the user where to provide it.
+
+The credentials that the Volcengine Ark adapter requires MUST be taken from the provider's quota configuration object, and MUST fall back to the environment variables `VOLCENGINE_ACCESS_KEY_ID` and `VOLCENGINE_SECRET_ACCESS_KEY` when that object exists and carries neither. A provider that declares no quota configuration object at all MUST NOT read those credentials from the environment, because the environment of the launcher carries the credentials of one account, and a provider of another account would then be shown the quota of that account.
+
+#### Scenario: a provider whose access key is missing has no quota interface
+- **WHEN** a provider of the Volcengine Ark adapter carries neither an access key nor a secret key, and the environment carries no such credentials
+- **THEN** ccl reports that the provider has no quota interface, names the missing access key, and makes no request to the quota interface
+
+#### Scenario: a provider that carries half of the credential pair has no quota interface
+- **WHEN** a provider of the Volcengine Ark adapter carries an access key but no secret key, or a secret key but no access key
+- **THEN** ccl reports that the provider has no quota interface, names the missing half of the pair, and makes no request to the quota interface
+
+#### Scenario: a provider that needs no extra credentials keeps its quota
+- **WHEN** a provider of the MiniMax, DeepSeek or New API adapter declares no quota configuration object
+- **THEN** ccl reports that the provider has a quota interface and queries it
+
+#### Scenario: a provider with no quota configuration object does not read the credentials from the environment
+- **WHEN** a provider of the Volcengine Ark adapter declares no quota configuration object and the environment carries `VOLCENGINE_ACCESS_KEY_ID` and `VOLCENGINE_SECRET_ACCESS_KEY`
+- **THEN** ccl reports that the provider has no quota interface and makes no request to the quota interface
+
+#### Scenario: the environment provides the credentials of a declared configuration
+- **WHEN** a provider of the Volcengine Ark adapter declares a quota configuration object that carries neither an access key nor a secret key, and the environment carries `VOLCENGINE_ACCESS_KEY_ID` and `VOLCENGINE_SECRET_ACCESS_KEY`
+- **THEN** ccl reports that the provider has a quota interface and queries it with those credentials
 

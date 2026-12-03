@@ -195,10 +195,21 @@ func TestRefreshAll_RateLimitBacksOff(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// 被限流时**不写额度条目**（只记退避状态）——额度数据是旧的或没有，
+	// 被限流时**不写额度数据**（只记退避状态）——额度数据是旧的或没有，
 	// 不能被一次失败写成"空"。
-	if _, ok := f.EntryFor("p1"); ok {
-		t.Error("被限流时不该写额度条目")
+	//
+	// **条目本身可以有**：它记着失败原因（限流），但里面**不能有额度数据**
+	// ——FetchedAt 仍是 0、维度为空。
+	e, ok := f.EntryFor("p1")
+	if ok && e.FetchedAt > 0 {
+		t.Error("被限流时不该写成有额度的条目")
+	}
+	if ok && len(e.Dimensions) > 0 {
+		t.Errorf("被限流时不该写维度: %+v", e.Dimensions)
+	}
+	// **失败原因要留下来**：否则用户只看到"额度没更新"，不知道是限流。
+	if ok && e.LastError == "" {
+		t.Error("被限流时条目里应记下失败原因")
 	}
 	// 退避按**厂商**记录（quota-per-vendor-rate-limit §D2）
 	vKey := VendorBackoffKey(srv.URL)

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -70,6 +71,19 @@ type Entry struct {
 	//
 	// 0 = 还没分配（老数据文件 / 首次）→ 退回"fetched_at + interval"判定。
 	NextAt int64 `json:"next_at,omitempty"`
+
+	// LastError 是**最近一次刷新失败的原因**（成功刷新后清空）。
+	//
+	// **为什么落盘**：失败原因原本只在 daemon 日志里，而日志会被清、也可能根本
+	// 没写到用户看得见的地方 → 用户只看到"额度没更新"，不知道是限流、厂商报错
+	// 还是认证失败。落到条目里，`ccl quota`、只读端点与 web 控制台都能看到。
+	//
+	// **它不含任何密钥材料**（写入前剔除 access key / secret key / API key），
+	// 且长度有上限（写入前截断）。
+	LastError string `json:"last_error,omitempty"`
+
+	// LastErrorAt 是最近一次刷新失败的时刻（Unix 秒）；没有失败原因时为 0。
+	LastErrorAt int64 `json:"last_error_at,omitempty"`
 
 	// ↓↓↓ 以下两个字段已废弃（v0.20.2 起退避改记在 File.Backoffs 里，按额度池）↓↓↓
 	//
@@ -298,6 +312,9 @@ func (s *Store) UpdatePoolEntries(name, pool, source string, dims []Dimension, n
 		e.Dimensions = dims
 		e.NextAt = nextAt
 		e.FetchedAt = now
+		// **成功即清掉失败原因**：这一条现在是新鲜的，旧的那次失败不再成立。
+		e.LastError = ""
+		e.LastErrorAt = 0
 		f.Entries[n] = e
 	}
 	// 被点名的那个即使还没有条目，也要写进去。
@@ -311,6 +328,66 @@ func (s *Store) UpdatePoolEntries(name, pool, source string, dims []Dimension, n
 		}
 	}
 	return s.Save(f)
+}
+
+// SetPoolError 把一次刷新失败的原因记进该额度池**所有成员**的条目。
+//
+// **只写原因，不动额度数据**：旧条目保留（既有 requirement："刷新失败者的条目
+// MUST 保留"），但消费者能看出"这份数据已经过时，且为什么过时"。
+//
+// **names 是该池的成员**（与 UpdatePoolEntriesFor 同一个名单）：池的查询是一次，
+// 失败就是**整个池**没拿到新数据 —— 池里每个成员的额度都是旧的，原因也是同一个。
+//
+// **没有条目的成员会被补建一个**（只有 Pool 与失败原因，没有额度数据、
+// FetchedAt 为 0）：**厂商一直报错的 provider 就属于这一类** —— 它从没成功过，
+// 如果不补条目，失败原因就没有落脚点（界面上仍然只剩一句"没数据"）。
+//
+// **secrets 是要剔除的明文**（access key / secret key / API key）：厂商的报错
+// 可能把请求内容回显出来。
+func (s *Store) SetPoolError(pool string, names []string, reason string, at int64, secrets ...string) error {
+	f, err := s.Load()
+	if err != nil {
+		f = &File{Version: quotaFileVersion, Entries: map[string]Entry{}}
+	}
+	if f.Entries == nil {
+		f.Entries = map[string]Entry{}
+	}
+	clean := sanitizeFailureReason(reason, secrets...)
+	for _, n := range names {
+		e := f.Entries[n]
+		e.Pool = pool
+		e.LastError = clean
+		e.LastErrorAt = at
+		f.Entries[n] = e
+	}
+	return s.Save(f)
+}
+
+// sanitizeFailureReason 把失败原因整理成**可以安全落盘**的一行。
+//
+// 三件事：① 去掉换行（多行报错塞进 JSON 字段不好读）② 剔除明文密钥
+// ③ 截断到固定长度（厂商可能回显整个响应体，不截断会让数据文件膨胀）。
+const maxFailureReasonRunes = 500
+
+func sanitizeFailureReason(reason string, secrets ...string) string {
+	s := strings.TrimSpace(reason)
+	if s == "" {
+		return ""
+	}
+	// 换行 → 分号；理由里的换行没有信息量，压成一行更易读。
+	s = strings.NewReplacer("\r\n", "；", "\n", "；", "\r", "；").Replace(s)
+	for _, secret := range secrets {
+		if secret == "" {
+			continue
+		}
+		s = strings.ReplaceAll(s, secret, "***")
+	}
+	// **按 rune 截断**：按字节切会把多字节字符切成乱码。
+	r := []rune(s)
+	if len(r) > maxFailureReasonRunes {
+		s = string(r[:maxFailureReasonRunes]) + "…"
+	}
+	return s
 }
 
 // UpdatePoolEntriesFor 写给**指定的一批** provider（通常是同一个额度池的全部
