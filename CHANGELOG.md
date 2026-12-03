@@ -17,22 +17,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   - **只改用户可见的中文文案** —— JSON 字段名（`input_tokens`）、Go 标识符、spec 英文一律不动
   - **⚠️ 仓库里 "token" 有四种含义，只有第一种改**：① LLM 词元计数（本次改的）② **访问 token**（`~/.cc-launcher/web-token`、`ccl web --rotate`、session cookie、URL 的 `?token=`）③ **额度单位与厂商 URL 路径**（`/v1/token_plan/remains`、`/api/usage/token/`、`aliyun-token` 模板名）④ **语法词法单元**（`highlight.js` 的 `tokenize()`、jsonc.js 的 "Unexpected token"）—— 后三种是**别的意思**，改了就是 bug
 
-### Tests
-- **新增 `TestAPIStats_NoCostFields`**：`/api/stats` 的顶层字段清单做**双向契约**（多一个少一个都红）+ 嵌套结构（totals / sessions / buckets / 三个 breakdown）里任何名字含 cost 的键都不许有 —— 之前"字段没了"**没有任何测试守着**，将来谁加回来都没人发现
-  - **变异测试验证有效**：把 `cost_usd` 加回 API → 该测试必须红 ✓
-- **smoke 测试**：桶表表头断言改成打在**表头行**上 —— `TOTAL` 既是列名也是汇总行的行标签，只看整段输出分不清是哪一个
-- **e2e**：趋势图断言改成单轴（右轴刻度数 = 0、轴标题只有「词元」、图例里没有 cost）；tooltip 断言去掉 cost 并加一条"不含 `$`"
-
-### Docs
-- **`README.md`**：用量看板一节去掉 cost 描述、token → 词元；桶表列清单改成 `… | TOTAL` 并写明为什么没有 COST_USD 列；隐私默认一节写明"cost 仍入库，只是不展示"
-- **`docs/web-console.md`**：用量视图说明改成"词元统计（不含 cost）"
-
-### Compatibility
-- **JSON 契约 breaking**：`ccl stats --json` 与 `GET /api/stats` 的输出**不再有** `cost_usd`（`projects` / `providers` / `models` 也不再 `cost_share`）。消费方需同步
-- **CLI 桶表列名 `TOTAL_TOKENS` → `TOTAL`** —— ⚠️ 已知的小别扭：`TOTAL` 既是列名也是汇总行的行标签（靠列序与同族缩写消解）
-- 看板少一张 KPI 卡、趋势图少一条折线与一根右轴、两张表各少一列
-
-### Features
 - **用量趋势图合并成单面板**（token 堆叠柱 + cost 折线画在**同一个坐标系**，左轴 token / 右轴 cost）：以前是上下两个面板夹一条 40px 断缝，一眼看不出"柱和线说的是同一段时间"
   - **悬停整根柱子 → 一次给出该桶的全部明细**（输入 / 输出 / 缓存写入 / 缓存读取 / 总 token / cost / 会话数）。以前是**每段各挂一个 tooltip** —— 悬停必须精确落到那一小段；而缓存读取常常占掉整根柱子的 95%（本机实测 507M / 522M），输入段被压成 2px 的缝，根本点不着。现在命中区是整根柱（还带 12px 最小高度），指针不必精确
   - **cost 折线退到柱子后面**（z 序更低）+ **换成淡墨色**（`--text-muted`，与轴刻度同一档）：折线与柱子讲的是同一批桶，叠在柱子上会让人先读线，深墨色的 2px 线也很跳（"太显眼"）。现在它退回成**背景里的一条趋势参考** —— 代价是线在柱子覆盖的地方会被挡住（这正是"退居次要"想要的），悬停读数不受影响
@@ -56,10 +40,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   - **安全面**：URL 里带 token，链接变多 = token 在终端历史 / 截图 / 工单里留痕变多；`--host` 指向公网域名 = token 暴露公网（拿到它等于能改本机 provider 明文凭证与 `CLAUDE.md`）。`--host` 是显式 opt-in，随时 `ccl web --rotate` 作废
 
 ### Fix
+- **用量页「会话明细」与上面那排占比图之间补上 16px 间距**：`.grid3` 里的三张卡被清掉了 `margin-bottom`（行内三张卡不该各自带间距），但**容器本身**没有下边距 → 后面那张卡直接贴上来。给 `.grid3` 补 `margin-bottom: 16px`（与 `.card` 一致）
+
 - **`_` 当通配符的 bug**（老实现只转义了 `%`）：SQLite 的 `_` 匹配任意**单个**字符，项目名 `my_project` 会命中 `myXproject`、`my-project`。新实现**完全不用 LIKE**（路径末段用 `substr` 取最后 N 个字符做等值比较），两个毛病一起消失 —— 不用 `ESCAPE` 子句，也不用转义函数
 - **`CountSessionsInWindow` 自己抄了一份过滤实现**（`internal/stats/count.go` 里另写了一遍 LIKE，没走共用的 `filterClause`）：抄的地方不同步改就会**静默对不上**（页面上"会话数"与明细行数不一致，而且**没有任何测试会红** —— 两边各自都有测试，各自都"对"，只是对得不一样）。现在改用共用的 `filterClause`，并补了断言守门
 
 ### Tests
+- **新增 `TestAPIStats_NoCostFields`**：`/api/stats` 的顶层字段清单做**双向契约**（多一个少一个都红）+ 嵌套结构（totals / sessions / buckets / 三个 breakdown）里任何名字含 cost 的键都不许有 —— 之前"字段没了"**没有任何测试守着**，将来谁加回来都没人发现
+  - **变异测试验证有效**：把 `cost_usd` 加回 API → 该测试必须红 ✓
+- **smoke 测试**：桶表表头断言改成打在**表头行**上 —— `TOTAL` 既是列名也是汇总行的行标签，只看整段输出分不清是哪一个
+- **e2e**：趋势图断言改成单轴（右轴刻度数 = 0、轴标题只有「词元」、图例里没有 cost）；tooltip 断言去掉 cost 并加一条"不含 `$`"
+
 - **新增 `internal/stats/exact_filter_test.go`**：provider / model / project 的精确语义；`_` / `%` 不再当通配符；粘一整条前缀不同的路径也命中（归一化只看末段）
 - **`TestCountSessionsMatchesQueryStats`**：10 组过滤条件下，`CountSessionsInWindow` 与明细行数必须一致 —— 这是"两份过滤实现分叉"的守门人
 - **`internal/stats/dimension_test.go`**：老测试断言的是子串语义（`--model deepseek` 命中 `deepseek-chat`），按新契约改成精确值，并补一条"前缀不再命中"的断言
@@ -73,12 +64,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - **`cmd/cc-launcher/web_smoke_test.go`**：`ccl web --help` 的选项段断言补上 `--host`；`ccl __complete web ""` 的候选断言补上 `--host`
 
 ### Docs
+- **`README.md`**：用量看板一节去掉 cost 描述、token → 词元；桶表列清单改成 `… | TOTAL` 并写明为什么没有 COST_USD 列；隐私默认一节写明"cost 仍入库，只是不展示"
+- **`docs/web-console.md`**：用量视图说明改成"词元统计（不含 cost）"
+
 - **`README.md`**：用量看板一节补上"最多 5 个地址 + `--host`"与新的趋势图形态；`ccl stats` 三个筛选 flag 的示例从子串改成精确
   - 顺带修上一版（`web-url-multi-host`）漏掉的一处：README 里还写着"`ccl web` 会打印两个地址" —— 那次只改了 `docs/web-console.md` 与 CHANGELOG，**漏了 README**
 
 - **`docs/web-console.md`**：新增「访问地址：`ccl web` 打印哪些 URL」一节 —— 自动发现的 5 条上限、虚拟网桥过滤规则、VPN 保留、`--host` 的语义与边界；安全一节补「URL 越多 = token 留痕越多」
 
 ### Compatibility
+- **JSON 契约 breaking**：`ccl stats --json` 与 `GET /api/stats` 的输出**不再有** `cost_usd`（`projects` / `providers` / `models` 也不再 `cost_share`）。消费方需同步
+- **CLI 桶表列名 `TOTAL_TOKENS` → `TOTAL`** —— ⚠️ 已知的小别扭：`TOTAL` 既是列名也是汇总行的行标签（靠列序与同族缩写消解）
+- 看板少一张 KPI 卡、趋势图少一条折线与一根右轴、两张表各少一列
+
 - **筛选从子串匹配改成精确匹配 = 语义收窄**：原来能匹配的更少了。依赖旧行为的脚本（拿 `--provider minimax` 当前缀用）会拿到更少的结果 —— 这是有意的（原来那种"输入一个前缀拿到 5 个 provider"的行为不是用户想要的）
 - 趋势图由上下双面板变为单面板双轴；**双 y 轴是图表的"第一大反模式"**（两个刻度的相对位置是任意的，会暗示数据里没有的关联）—— 用户明确要求合并，实现时用独立标注的右轴 + 与柱区分开的墨色 + 表面 halo 把误导性压到最低
 

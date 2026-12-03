@@ -233,6 +233,10 @@ html, body {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
   gap: 16px;
+  /* 容器本身也要有下边距：里面的 .card 被清掉了 margin-bottom（行内三张卡
+     不该各自带间距），不补这一条，grid3 后面那张卡（比如「会话明细」）就会
+     紧贴上来 —— 整页只有这一处 grid3，它后面永远还有内容。 */
+  margin-bottom: 16px;
 }
 .grid3 .card { margin-bottom: 0; }
 
