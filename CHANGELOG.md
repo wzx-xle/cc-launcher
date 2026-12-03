@@ -69,7 +69,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Compatibility
 - **JSON 契约 breaking**：`ccl stats --json` 与 `GET /api/stats` 的输出**不再有** `cost_usd`（`projects` / `providers` / `models` 也不再 `cost_share`）。消费方需同步
-- **CLI 桶表列名 `TOTAL_TOKENS` → `TOTAL`** —— ⚠️ 已知的小别扭：`TOTAL` 既是列名也是汇总行的行标签（靠列序与同族缩写消解）
+- **CLI 桶表列名 `TOTAL_TOKENS` → `TOKENS`** —— 汇总**行**的标签仍是 `TOTAL`（那是"所有行的合计"，与列名是两回事）。列名不用 `TOTAL` 是因为它会和汇总行的标签撞名：同一个词在同一张表里指两个东西，读表的人要靠位置消歧，测试也只能把断言打在表头行上
 - 看板少一张 KPI 卡、趋势图少一条折线与一根右轴、两张表各少一列
 - **筛选从子串匹配改成精确匹配 = 语义收窄**：原来能匹配的更少了。依赖旧行为的脚本（拿 `--provider minimax` 当前缀用）会拿到更少的结果 —— 这是有意的（原来那种"输入一个前缀拿到 5 个 provider"的行为不是用户想要的）
 - 趋势图由上下双面板变为单面板双轴；**双 y 轴是图表的"第一大反模式"**（两个刻度的相对位置是任意的，会暗示数据里没有的关联）—— 用户明确要求合并，实现时用独立标注的右轴 + 与柱区分开的墨色 + 表面 halo 把误导性压到最低

@@ -741,7 +741,7 @@ func TestStatsTimeBuckets(t *testing.T) {
 		// 断言打在**表头行**上：TOTAL 既是列名也是汇总行的行标签，只看整段
 		// 输出分不清是哪一个 —— 只能看第一行。
 		header := strings.SplitN(out, "\n", 2)[0]
-		for _, want := range []string{"BUCKET", "SESSIONS", "IN", "OUT", "CACHE_CRE", "CACHE_READ", "TOTAL"} {
+		for _, want := range []string{"BUCKET", "SESSIONS", "IN", "OUT", "CACHE_CRE", "CACHE_READ", "TOKENS"} {
 			if !strings.Contains(header, want) {
 				t.Errorf("--day 7 表头应含 %q, got:\n%s", want, header)
 			}

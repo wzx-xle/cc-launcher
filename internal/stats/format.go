@@ -192,11 +192,13 @@ func trimK(v float64) string {
 
 // FormatBucketTable 渲染桶聚合表(决策 stats-time-buckets §1.4):
 //
-//   - 表头:BUCKET | SESSIONS | IN | OUT | CACHE_CRE | CACHE_READ | TOTAL
+//   - 表头:BUCKET | SESSIONS | IN | OUT | CACHE_CRE | CACHE_READ | TOKENS
 //   - hourly 模式(任一行 IsCurrent=true)→ 表头下追加注 "(* = 当前小时,数据仍在累计)"
 //   - 数据行:Label / 数值字段(IN/OUT/CACHE/CRE/READ humanize) /
-//     TOTAL 列 = humanize(IN+OUT+CACHE_CRE+CACHE_READ)
-//   - TOTAL 行:Label="TOTAL",数值字段 humanize,TOTAL 列同样 humanize 总和
+//     TOKENS 列 = humanize(IN+OUT+CACHE_CRE+CACHE_READ)
+//   - TOTAL 行:Label="TOTAL",数值字段 humanize,TOKENS 列同样 humanize 总和
+//     （列名 TOKENS 与汇总行的标签 TOTAL 是两回事：前者是这一行的合计，
+//       后者是所有行的合计 —— 同名会让人分不清）
 //
 // **没有 COST_USD 列**：用的都是第三方模型，报的 cost 折算不准（drop-cost-rename-token §D1）。
 //   - 零值桶天然 humanize 成 "0",不再需要 · / ─ / 柱占位
@@ -218,7 +220,7 @@ func FormatBucketTable(w io.Writer, rows []BucketRow, totals *BucketRow) {
 		}
 	}()
 
-	fmt.Fprintln(tw, "BUCKET\tSESSIONS\tIN\tOUT\tCACHE_CRE\tCACHE_READ\tTOTAL")
+	fmt.Fprintln(tw, "BUCKET\tSESSIONS\tIN\tOUT\tCACHE_CRE\tCACHE_READ\tTOKENS")
 
 	for _, r := range rows {
 		t := r.InputTokens + r.OutputTokens + r.CacheCreate + r.CacheRead
