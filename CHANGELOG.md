@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Features
+- **`ccl web` 打印多条看板 URL，并支持 `--host` 指定域名**：
+  - **自动发现的部分从 2 条变成最多 5 条**：以前只打"第一个非 loopback IPv4" + `127.0.0.1`。多网卡机器（有 + 无线 + VPN 隧道）上那个"第一个"取决于 `net.Interfaces()` 的接口索引顺序 —— 用户从另一块网卡所在网段访问时只能自己手拼 URL（token 还得从别处复制）。现在**每块真实网卡一条** + `127.0.0.1`，且 `127.0.0.1` **永远保留**（网卡再多也不会被挤掉 —— 它是"在这台机器上打开看板"唯一稳的入口）
+  - **容器 / 虚拟网桥被跳过**：本机实测 7 个非 loopback IPv4 里**4 个是** `docker0` / `br-*` / `virbr0` —— 那些地址在别的机器上根本不通（`172.17.0.1` 是容器内部网关），打出来就是一条死链。判定靠**接口名**（Go 标准库拿不到路由表 —— `/proc/net/route` 是 Linux 专有，Windows 得走 `GetAdaptersAddresses` 手工算前缀 —— 跨平台只有接口名这一条便宜的判据）。**VPN / 隧道保留**（`wg*` / `tun*` / `tap*` / `utun*` / `tailscale*` / `zt*`）：它们的地址在对应的网络里是真的可达的，正是用户想访问看板的那条路
+  - **新增 `--host`（可重复）**：走自建域名 / 反向代理时用它。**只收纯主机名或 IPv4**（不含端口 / scheme / 路径）—— 带 `https://` 或 `:8443` 的值**报错退出**（exit 1），不是静默纠正：静默纠正 = 用户以为自己连的是 HTTPS，实际是明文 HTTP。端口恒为 4318。追加的链接**不受 5 条上限限制**（那个上限是给"自动发现"的，`--host` 是用户点名要的），硬顶 20 条防手滑；与自动发现的地址重复时只打一条
+  - **`--open` 打开 `--host` 的第一条**（没给 `--host` 才回退 `127.0.0.1`）—— 不是"自动发现的第一条"：那是有线 / 无线 / 隧道里按接口顺序的第一个，**用户当前未必连着它所在的网络**
+  - **ccl 不做连通性检查**：`--host` 的域名能不能用（DNS 要解析到本机、4318 端口要可达）得自己保证 —— `ccl web` 的契约是"打印 URL"，不是"探活"
+  - **安全面**：URL 里带 token，链接变多 = token 在终端历史 / 截图 / 工单里留痕变多；`--host` 指向公网域名 = token 暴露公网（拿到它等于能改本机 provider 明文凭证与 `CLAUDE.md`）。`--host` 是显式 opt-in，随时 `ccl web --rotate` 作废
+
+### Tests
+- **新增 `cmd/cc-launcher/web_host_test.go`**：`isVirtualBridge` 表驱动（容器 / 虚拟网桥判 true，物理网卡与 VPN 隧道判 false）；`validateHost` 表驱动（只收主机名 / IPv4）；`dashboardURLs`（上限 5 条含 loopback / `--host` 不受上限 / 去重 / 顺序）；`hostList` 收集与 `validateHosts` 校验（格式 + 20 条上限）
+- **端到端断言 `runWeb` 真的会调校验**：`TestRunWebRejectsBadHost` / `TestRunWebRejectsTooManyHosts` 断言报错退出且**不打印任何看板 URL** —— 纯单测只证明"校验函数本身对"，不证明"runWeb 调了它"
+- **变异测试验证测试本身有效**：6 个变异（不过滤虚拟网桥 / 上限不截断 / 校验放水 / 不去重 / `--host` 也被上限卡住 / `--open` 忽略 `--host`）全部被新测试抓住；还原后全绿
+- **`cmd/cc-launcher/web_smoke_test.go`**：`ccl web --help` 的选项段断言补上 `--host`；`ccl __complete web ""` 的候选断言补上 `--host`
+
+### Docs
+- **`docs/web-console.md`**：新增「访问地址：`ccl web` 打印哪些 URL」一节 —— 自动发现的 5 条上限、虚拟网桥过滤规则、VPN 保留、`--host` 的语义与边界；安全一节补「URL 越多 = token 留痕越多」
+
+### OpenSpec
+- **归档 `web-url-multi-host` change**（`openspec/changes/archive/2026-12-03-web-url-multi-host/`）：`web-usage-stats` spec **改写 1 条**（"ccl web is the entry point to the dashboard" —— 链接条数上限、虚拟网卡过滤、`--host` 追加与校验、`--open` 目标）；`cli-help` spec **改写 1 条**（web 的 flag 清单补上 `--host`）；`cli-shell-completion` spec **改写 1 条**（web 的 flag 清单补上 `--host`，"flag 清单自动同步"那条补上 `fs.Var(...)` 这一种注册方式）
+- **顺带修正一处 spec 漂移**：`web-usage-stats` 里 `ccl web --backfill` 的 bullet 与场景早在 `web-backfill-to-serve` 就挪到 `ccl serve --backfill` 了，但那次只改了 `cli-help` / `daemon-lifecycle` / `cli-shell-completion` 三个 spec，**漏了 `web-usage-stats`** —— 实际 `ccl web --backfill` 现在报 unknown flag。这次因 MODIFIED 必须写完整新版本，把这两条移除：backfill 的完整契约（unbounded / 幂等 / 计数上报 / 与其它 serve 动作互斥）本来就由 `daemon-lifecycle` 覆盖
+
 ## [0.26.1] - 2026-12-03 — quota-credential-visibility + stats-bucket-filter
 
 ### Fixes

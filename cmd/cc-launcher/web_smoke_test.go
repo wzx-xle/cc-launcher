@@ -2,7 +2,7 @@
 
 // web-usage-stats-ui 的 CLI 面 smoke test：
 //   - `ccl --help` 的子命令段列出 web
-//   - `ccl web --help` 的选项段列出两个 flag（--rotate / --open）
+//   - `ccl web --help` 的选项段列出三个 flag（--rotate / --open / --host）
 //   - `ccl __complete ""` 顶层候选含 web
 //   - `ccl __complete web ""` 输出 web 的 flag
 //   - `ccl __complete stats --` 含 --provider
@@ -38,7 +38,7 @@ func TestSmoke_HelpListsWeb(t *testing.T) {
 	}
 }
 
-// TestSmoke_WebHelp 断言 `ccl web --help` 打印用法 + 选项段列出两个 flag。
+// TestSmoke_WebHelp 断言 `ccl web --help` 打印用法 + 选项段列出三个 flag。
 func TestSmoke_WebHelp(t *testing.T) {
 	out := captureStdout(t, func() {
 		if err := run([]string{"web", "--help"}); err != nil {
@@ -49,7 +49,7 @@ func TestSmoke_WebHelp(t *testing.T) {
 		t.Errorf("web --help 应含用法行, got:\n%s", out)
 	}
 	flags := webHelpFlags(t, out)
-	for _, want := range []string{"--rotate", "--open"} {
+	for _, want := range []string{"--rotate", "--open", "--host"} {
 		if !flags[want] {
 			t.Errorf("web --help 的选项段应列出 %q, got:%v\n%s", want, flags, out)
 		}
@@ -117,8 +117,8 @@ func TestSmoke_CompletionWebFlags(t *testing.T) {
 		}
 	})
 	// --backfill 已挪到 ccl serve（web-backfill-to-serve §D1）——web 只剩
-	// --rotate / --open 两个关于看板本身的 flag。
-	for _, want := range []string{"--rotate", "--open", "-h", "--help"} {
+	// --rotate / --open / --host 三个关于看板本身的 flag。
+	for _, want := range []string{"--rotate", "--open", "--host", "-h", "--help"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("web 补全候选应含 %q, got:\n%s", want, out)
 		}

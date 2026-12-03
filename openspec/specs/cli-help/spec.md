@@ -63,9 +63,9 @@ The `--help` short-circuit MUST NOT interfere with error reporting for genuinely
 - **THEN** exit code is non-zero and stderr contains a "未知选项" style error pointing at `--unknown-sub`
 
 ### Requirement: ccl recognizes the web subcommand and its --help
-The `ccl` binary MUST recognize `web` as a top-level subcommand and MUST list it in the top-level usage summary. `ccl web --help` MUST print usage for the dashboard entry point, including its flags (`--rotate`, `--open`) with a one-line description of each, and MUST state that the subcommand prints the dashboard access URL.
+The `ccl` binary MUST recognize `web` as a top-level subcommand and MUST list it in the top-level usage summary. `ccl web --help` MUST print usage for the dashboard entry point, including its flags (`--rotate`, `--open`, `--host`) with a one-line description of each, and MUST state that the subcommand prints the dashboard access URL.
 
-The web subcommand's flags MUST all be about the dashboard itself: printing the access URL, rotating the access token, and opening the browser. Actions that maintain the daemon's stored data — currently the historical `cwd` backfill — MUST NOT appear under the web subcommand.
+The web subcommand's flags MUST all be about the dashboard itself: printing the access URL (including choosing which host the printed URL uses), rotating the access token, and opening the browser. Actions that maintain the daemon's stored data — currently the historical `cwd` backfill — MUST NOT appear under the web subcommand.
 
 `ccl serve --help` MUST list `--backfill` with a one-line description, alongside the daemon maintenance actions it already documents.
 
@@ -75,7 +75,7 @@ The web subcommand's flags MUST all be about the dashboard itself: printing the 
 
 #### Scenario: ccl web --help prints web-subcommand usage
 - **WHEN** user runs `ccl web --help`
-- **THEN** stdout explains the subcommand, lists `--rotate / --open` with one-line descriptions each, and exits 0
+- **THEN** stdout explains the subcommand, lists `--rotate / --open / --host` with one-line descriptions each, and exits 0
 
 #### Scenario: the top-level help lists the web subcommand
 - **WHEN** user runs `ccl --help`
