@@ -28,7 +28,7 @@
     { key: 'cache_read',     label: '缓存读取', color: 'var(--series-4)' }
   ];
 
-  /* cost 折线的颜色：中性墨色，**不是**第 5 个系列色。
+  /* cost 折线的颜色：中性墨色（--text-muted，与轴刻度同一档），**不是**第 5 个系列色。
    *
    * 为什么不用第 5 个 categorical 色：跑 dataviz 的 validate_palette.js 验过 ——
    * 既有 4 个系列色里 yellow↔orange 在 all-pairs 下就已经失败（normal ΔE 13.7、
@@ -38,8 +38,12 @@
    * cost 是**另一个量纲**（另一根轴上的另一个度量），不是 token 的第 5 个分量 ——
    * 用「墨色 + 独立标注的右轴 + 线型（线 vs 填充块）」三重区分，身份不靠颜色
    * 单独承担。
+   *
+   * 选 --text-muted 而不是 --text-secondary：折线与柱子讲的是同一批桶，它是
+   * **背景里的一条趋势参考**，不该抢柱子的注意力（--text-secondary 那档在
+   * 浅底上是 #52514e，2px 的线很跳）。
    */
-  var COST_COLOR = 'var(--text-secondary)';
+  var COST_COLOR = 'var(--text-muted)';
 
   var state = {
     window: '7d',
@@ -339,6 +343,43 @@
     rt.textContent = 'cost';
     root.appendChild(rt);
 
+    /* --- cost 折线：画在柱子**后面**（z 序更低），颜色淡（--text-muted） ---
+     *
+     * 为什么放后面：折线与柱子讲的是同一批桶，叠在上面会让人先读线再读柱，
+     * 而且深墨色的 2px 线在柱子上很跳（"太显眼"）。挪到柱子后面 + 换成
+     * 与轴刻度同一档的淡墨色，它退回成背景里的一条趋势参考。
+     *
+     * 代价：线在**柱子覆盖的地方会被挡住** —— 这是"放后面"的必然结果，
+     * 也正是它退居次要想要的。悬停读数不受影响（柱子的命中区给的是同一份）。
+     *
+     * 表面色 halo 仍然留着：线在柱与柱之间的空隙里压在网格线上，halo 把它
+     * 与网格分开（2px 表面环）。
+     */
+    var pts = buckets.map(function (b, i) {
+      return [center(i), plotBottom - ((b.cost_usd || 0) / maxCost) * PLOT_H];
+    });
+    if (pts.length > 1) {
+      var d = pts.map(function (p, i) {
+        return (i === 0 ? 'M' : 'L') + p[0].toFixed(1) + ' ' + p[1].toFixed(1);
+      }).join(' ');
+      root.appendChild(svg('path', {
+        d: d, fill: 'none', stroke: 'var(--surface-1)', 'stroke-width': 5,
+        'stroke-linejoin': 'round', 'stroke-linecap': 'round', 'pointer-events': 'none'
+      }));
+      root.appendChild(svg('path', {
+        d: d, fill: 'none', stroke: COST_COLOR, 'stroke-width': 2,
+        'stroke-linejoin': 'round', 'stroke-linecap': 'round', 'pointer-events': 'none'
+      }));
+    }
+    /* 末端标记（r>=4 + 2px 表面环）—— 跟线一起退到柱子后面 */
+    if (pts.length) {
+      var last = pts[pts.length - 1];
+      root.appendChild(svg('circle', {
+        cx: last[0], cy: last[1], r: 4.5, fill: COST_COLOR,
+        stroke: 'var(--surface-1)', 'stroke-width': 2, 'pointer-events': 'none'
+      }));
+    }
+
     /* --- 堆叠柱：每根柱一个 <g class="bar">，命中区是整根柱 --- */
     var barGroups = [];
     buckets.forEach(function (b, i) {
@@ -396,33 +437,6 @@
       root.appendChild(g);
     });
 
-    /* --- cost 折线（与柱同一坐标系，右轴单独刻度） --- */
-    var pts = buckets.map(function (b, i) {
-      return [center(i), plotBottom - ((b.cost_usd || 0) / maxCost) * PLOT_H];
-    });
-    if (pts.length > 1) {
-      var d = pts.map(function (p, i) {
-        return (i === 0 ? 'M' : 'L') + p[0].toFixed(1) + ' ' + p[1].toFixed(1);
-      }).join(' ');
-      /* 表面色 halo（2px 表面环）：线叠在柱子上也读得出。
-         pointer-events:none —— 否则线身会挡住下层柱子的命中区。 */
-      root.appendChild(svg('path', {
-        d: d, fill: 'none', stroke: 'var(--surface-1)', 'stroke-width': 6,
-        'stroke-linejoin': 'round', 'stroke-linecap': 'round', 'pointer-events': 'none'
-      }));
-      root.appendChild(svg('path', {
-        d: d, fill: 'none', stroke: COST_COLOR, 'stroke-width': 2,
-        'stroke-linejoin': 'round', 'stroke-linecap': 'round', 'pointer-events': 'none'
-      }));
-    }
-    /* 末端标记（r>=4 + 2px 表面环） */
-    if (pts.length) {
-      var last = pts[pts.length - 1];
-      root.appendChild(svg('circle', {
-        cx: last[0], cy: last[1], r: 4.5, fill: COST_COLOR,
-        stroke: 'var(--surface-1)', 'stroke-width': 2, 'pointer-events': 'none'
-      }));
-    }
     /* 折线命中点（>=24px 命中区）—— 与柱子给的是**同一份**读数 */
     buckets.forEach(function (b, i) {
       var hit = svg('circle', {
