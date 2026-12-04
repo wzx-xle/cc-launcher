@@ -283,3 +283,118 @@ func TestQueryStats_ExplicitRange_BucketsCoverInterval(t *testing.T) {
 		t.Errorf("区间内 1 条 session, got %d", len(res.Sessions))
 	}
 }
+
+/* ---- 夏令时：小时骨架必须按**日历小时**推进 ---- */
+
+// dstLoc 拿一个真的有夏令时的时区（本机无 tzdata 时跳过）。
+func dstLoc(t *testing.T) *time.Location {
+	t.Helper()
+	loc, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Skipf("本机无 tzdata，跳过夏令时场景: %v", err)
+	}
+	return loc
+}
+
+// TestBucketSkeletonRange_HourDST_FallBack 断言**回拨日**（01:00 出现两次）
+// 仍出 24 个 key 唯一的桶。
+//
+// 回归背景：小时骨架最初用 `Add(time.Hour)`（绝对时长）推进，回拨日会依次产出
+// 两个 "01:00" → 趋势图两根同名柱、数值重复一遍（SQL 侧 `strftime('%H:00')`
+// 本来就把两个 1 点合并成一个 key）。legacy 分支的 key 由索引生成，天然唯一。
+func TestBucketSkeletonRange_HourDST_FallBack(t *testing.T) {
+	loc := dstLoc(t)
+	now := time.Date(2026, 11, 1, 12, 0, 0, 0, loc)
+	since := time.Date(2026, 11, 1, 0, 0, 0, 0, loc).UnixMilli()
+	until := time.Date(2026, 11, 2, 0, 0, 0, 0, loc).UnixMilli()
+
+	rows := bucketSkeletonRange("hour", now, since, until)
+	if len(rows) != 24 {
+		t.Fatalf("回拨日应出 24 个小时桶, got %d", len(rows))
+	}
+	seen := map[string]int{}
+	for _, r := range rows {
+		seen[r.key]++
+	}
+	if seen["01:00"] != 1 {
+		t.Errorf("回拨日的 01:00 只能出现一次（SQL 把两个 1 点合并成一个 key）, got %d 次", seen["01:00"])
+	}
+	for k, n := range seen {
+		if n > 1 {
+			t.Errorf("桶 key %q 重复 %d 次", k, n)
+		}
+	}
+	if last := rows[len(rows)-1]; last.key != "23:00" {
+		t.Errorf("末桶: want 23:00, got %q", last.key)
+	}
+}
+
+// TestBucketSkeletonRange_HourDST_SpringForward 断言**前拨日**（02:00 不存在）
+// 仍出满 24 个槽，且 key 唯一。
+//
+// 回归背景：绝对时长推进会跳过 02:00（只剩 23 个桶），而 web 的
+// `padHourlyBuckets` 见 len < 24 就按 first.BucketISO + i 小时补齐，补出来的
+// 第 24 个桶是 "23:00" —— 与已有末桶撞名。改按日历小时推进后骨架自己就是 24 个。
+func TestBucketSkeletonRange_HourDST_SpringForward(t *testing.T) {
+	loc := dstLoc(t)
+	now := time.Date(2026, 3, 8, 12, 0, 0, 0, loc)
+	since := time.Date(2026, 3, 8, 0, 0, 0, 0, loc).UnixMilli()
+	until := time.Date(2026, 3, 9, 0, 0, 0, 0, loc).UnixMilli()
+
+	rows := bucketSkeletonRange("hour", now, since, until)
+	if len(rows) != 24 {
+		t.Fatalf("前拨日应出 24 个小时槽（含不存在的 02:00 幽灵槽）, got %d", len(rows))
+	}
+	seen := map[string]int{}
+	for _, r := range rows {
+		seen[r.key]++
+	}
+	for k, n := range seen {
+		if n > 1 {
+			t.Errorf("桶 key %q 重复 %d 次（前拨日归一化会把 02:00 撞成 01:00）", k, n)
+		}
+	}
+	if seen["02:00"] != 1 {
+		t.Errorf("前拨日仍应有 02:00 这个幽灵槽（恒为 0）, got %d 次", seen["02:00"])
+	}
+	// key / iso 必须是**日历字段**拼的，不能是 time.Date 归一化后的值
+	if rows[2].key != "02:00" || rows[2].iso != "2026-03-08T02:00" {
+		t.Errorf("第 3 个槽应是 02:00（不能被归一化成 01:00）, got key=%q iso=%q", rows[2].key, rows[2].iso)
+	}
+}
+
+// TestBucketSkeletonRange_HourMultiDay_Nil 断言跨天的小时区间不生成骨架
+// （key 只有钟点，跨天会互相覆盖）。
+func TestBucketSkeletonRange_HourMultiDay_Nil(t *testing.T) {
+	now := fixedNow()
+	since := dayStartMs(2026, 9, 29)
+	until := dayStartMs(2026, 10, 1)
+
+	if rows := bucketSkeletonRange("hour", now, since, until); rows != nil {
+		t.Errorf("跨天的小时区间不该生成骨架, got %d 个桶", len(rows))
+	}
+}
+
+// TestQueryBucketSummary_HourMultiDay_Errors 断言跨天 + hour 在**导出层**就报错，
+// 而不是静默产出 48 个桶 / 24 个唯一 key 的错数据。
+func TestQueryBucketSummary_HourMultiDay_Errors(t *testing.T) {
+	dbPath := setupBucketTestDB(t)
+	since := dayStartMs(2026, 9, 29)
+	until := dayStartMs(2026, 10, 1)
+
+	_, err := queryBucketSummaryAt(dbPath, "hour", since, until, fixedNow(), Filter{})
+	if err == nil {
+		t.Fatal("跨天 + hour 应报错")
+	}
+	if !strings.Contains(err.Error(), "跨天") {
+		t.Errorf("错误信息应点明跨天不支持: %v", err)
+	}
+	// 同样的区间用 day 是合法的
+	if _, err := queryBucketSummaryAt(dbPath, "day", since, until, fixedNow(), Filter{}); err != nil {
+		t.Errorf("跨天 + day 应合法, got %v", err)
+	}
+	// legacy（untilMs = 0）不受影响：CLI 的 --day 1 路径
+	if _, err := queryBucketSummaryAt(dbPath, "hour", fixedTodayStartMs(), 0, fixedNow(), Filter{}); err != nil {
+		t.Errorf("legacy 路径（untilMs=0）不该被这条校验拦下, got %v", err)
+	}
+}

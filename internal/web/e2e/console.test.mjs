@@ -1201,3 +1201,33 @@ test('用量窗口：区间不合法时不发请求并就地提示', async () =>
   assert.ok(reqs.filter((u) => u.includes('window=custom')).length > 0, '改对后应发出 custom 请求');
   assertNoErrors('区间校验');
 });
+
+test('用量窗口：选完日期立刻点预设（350ms 内）不会被残留的防抖翻回 custom', async () => {
+  resetErrors();
+  await gotoView('usage');
+  await page.click('.preset[data-window="7d"]');
+  await page.waitForTimeout(800);
+
+  const reqs = [];
+  const onReq = (r) => { if (r.url().includes('/api/stats')) { reqs.push(r.url()); } };
+  page.on('request', onReq);
+
+  /* 选一个日期 → 触发 350ms 防抖；**不等它**，立刻点预设。
+     修复前：防抖回调照样触发，把刚切好的 7d 翻回 custom（from/to 已被清空）
+     → 没有任何预设处于按下态 + 一条红色警告。 */
+  await page.fill('#f-from', await dayOffset(-3));
+  await page.click('.preset[data-window="7d"]');
+  await page.waitForTimeout(1200);   /* 等过 350ms 防抖窗口 */
+  page.off('request', onReq);
+
+  const pressed = await page.$$eval('.preset', (bs) =>
+    bs.filter((b) => b.getAttribute('aria-pressed') === 'true').map((b) => b.dataset.window));
+  assert.deepEqual(pressed, ['7d'], '7d 应仍处于按下态（不能被残留防抖翻回 custom）：' + pressed.join(','));
+
+  assert.ok(!(await page.locator('#range-msg').isVisible()), '不该出现区间警告');
+
+  const last = reqs.filter((u) => u.includes('/api/stats')).pop() || '';
+  assert.ok(last.includes('window=7d'), '最后一次请求应是 window=7d：' + last);
+  assert.ok(!reqs.some((u) => u.includes('window=custom')), '不该发出 custom 请求：' + reqs.join(' | '));
+  assertNoErrors('防抖竞态');
+});

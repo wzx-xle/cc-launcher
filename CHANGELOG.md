@@ -32,6 +32,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Tests
 - **`internal/stats/range_test.go`（新增）**：昨日出 24 个小时桶且**无今天的桶**；自定义区间出区间内日桶、**无区间外的桶**；单日区间出小时桶；区间外的活动不进 totals；**`Until` 零值时无上界**（一条未来时间戳的 metric 在 CLI 路径照样计入、显式 `Until=now` 时被排除 —— 这条是"别把零值悄悄解释成 now"的回归网）
+  - **夏令时两条回归**（`America/New_York`）：回拨日 01:00 出现两次、前拨日 02:00 不存在 —— 小时骨架必须**按日历小时**推进且 key 由日历字段拼（Go 对不存在的本地时刻会归一化成相邻钟点，用归一化后的值拼 key 会撞出重复桶）；跨天 + hour 区间在导出层直接报错（hour 的桶 key 只有钟点，跨天必然互相覆盖）
+  - **前端防抖竞态**：选完日期 350ms 内点预设，不能被残留的区间防抖翻回 custom（`rangeTimer` 提到模块作用域，`applyWindow` 里 `clearTimeout`）
 - **`internal/web/server_test.go`**：`from` / `to` 的合法用例（区间正确、桶落在区间内、totals 不含区间外数据）+ 八种非法用例（缺参 / 格式非法 / 不存在的日期 / 起止颠倒 / 终点在未来 / 超出保留期）；`24h` 与 `today` 桶边界逐个相同；`90d` 仍合法；非 custom 窗口忽略 `from`/`to`；保留期边界（今天 - 89 天）合法
 - **e2e（`internal/web/e2e/console.test.mjs`）新增 5 条 + 改 1 条**：气泡总词元在首行且加粗、零值行不出现、数值右边缘 / 名称左边缘对齐（`boundingBox` 差值 < 1px）；占比图气泡（共用 `showTip`）同样三列对齐；整桶全 0 退化成「无用量」；预设集合是今日/昨日/7 天/30 天且没有 90 天、日期框 min/max 受保留期约束；选区间发 `window=custom&from&to` 且预设全部取消、点预设清空日期；区间不合法时**不发请求**并就地提示
   - **改的那条**是"悬停柱子给出全部明细"：零值行现在整行不渲染，断言从"六个名字全在"改成**按 API 数据推导期望行名后逐行比对**（合成种子的 `cache_creation` 恒为 0，正好是零值行不渲染的现成验证）

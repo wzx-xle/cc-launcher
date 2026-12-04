@@ -91,6 +91,22 @@ func queryBucketSummaryAt(dbPath string, kind string, sinceMs, untilMs int64, no
 	if kind != "hour" && kind != "day" {
 		return nil, fmt.Errorf("桶 kind 非法: %q（仅支持 hour/day）", kind)
 	}
+	// hour 的桶 key 只有钟点（SQL 侧 `strftime('%H:00')` 同理），跨天区间会让
+	// 不同天的同一钟点互相覆盖 —— 明确报错，别静默产出错桶。
+	// 只对显式区间（untilMs != 0）生效：legacy 路径的 hour 骨架按索引生成 key，
+	// 天然唯一，CLI 的 `--day 1` 不受影响。
+	if kind == "hour" && untilMs != 0 {
+		loc := now.Location()
+		first := time.UnixMilli(sinceMs).In(loc)
+		last := time.UnixMilli(untilMs - 1).In(loc)
+		fy, fm, fd := first.Date()
+		ly, lm, ld := last.Date()
+		if fy != ly || fm != lm || fd != ld {
+			return nil, fmt.Errorf(
+				"桶 kind=hour 不支持跨天区间（hour 的桶 key 只有钟点，跨天会互相覆盖）：since=%s until=%s",
+				first.Format("2006-01-02"), last.Format("2006-01-02"))
+		}
+	}
 	if _, err := os.Stat(dbPath); err != nil {
 		if os.IsNotExist(err) {
 			return nil, fmt.Errorf("%w: %s", ErrNoDatabase, dbPath)
@@ -340,6 +356,12 @@ func bucketSkeleton(kind string, now time.Time, todayStartMs int64, sinceMs int6
 //   - 日桶：首桶 = since 所在日，末桶 = until-1ms 所在日
 //   - 小时桶：首桶 = since 所在小时的整点，末桶 = until-1ms 所在小时
 //
+// **小时桶按日历小时推进**（不是 `Add(time.Hour)` 绝对时长）：回拨日 01:00 出现
+// 两次、前拨日 02:00 不存在 —— 绝对时长会分别产出重复桶 / 少一个桶。key 由日历
+// 字段拼（不能用 `time.Date` 归一化后的值，否则不存在的钟点会撞上相邻钟点）。
+// **小时桶只支持单日区间**：key 只有钟点，跨天会互相覆盖 —— 跨天返回 nil，
+// 由 queryBucketSummaryAt 提前给出明确报错。
+//
 // **日桶逐日用 AddDate 推进**，不用 24h 除法 —— 本地时区跨夏令时会让"跨 N 个
 // 日历日"的首末午夜相差 N×24h ± 1h，除法会偏一天（旧实现靠 math.Round 兜这个
 // 偏差，新路径从根上没有偏差）。
@@ -354,23 +376,53 @@ func bucketSkeletonRange(kind string, now time.Time, sinceMs, untilMs int64) []b
 
 	switch kind {
 	case "hour":
-		first := time.Date(since.Year(), since.Month(), since.Day(), since.Hour(), 0, 0, 0, loc)
-		lastHour := time.Date(last.Year(), last.Month(), last.Day(), last.Hour(), 0, 0, 0, loc)
+		y, m, d := since.Date()
+		h := since.Hour()
+		lastY, lastM, lastD := last.Date()
+		lastH := last.Hour()
+		// hour 的桶 key 只有钟点（SQL 侧 `strftime('%H:00')` 也一样），跨天区间
+		// 会让不同天的同一钟点互相覆盖 —— 这里直接不生成，由 queryBucketSummaryAt
+		// 提前给出明确的报错（比静默产出错桶好）。
+		if y != lastY || m != lastM || d != lastD {
+			return nil
+		}
 		var out []bucketSlot
-		for h := first; !h.After(lastHour); h = h.Add(time.Hour) {
-			key := h.Format("15:00")
-			isCurrent := !now.Before(h) && now.Before(h.Add(time.Hour))
+		for {
+			slot := time.Date(y, m, d, h, 0, 0, 0, loc)
+			// **key / label / iso 由日历字段拼**，不能用 slot（归一化后的值）：
+			// Go 对不存在的本地时刻会归一化成相邻时刻 —— 2026-03-08 02:00 在
+			// America/New_York 会被归一化成 01:00，用它拼 key 就又撞出重复桶。
+			key := fmt.Sprintf("%02d:00", h)
+			iso := fmt.Sprintf("%04d-%02d-%02dT%02d:00", y, int(m), d, h)
+			isCurrent := !now.Before(slot) && now.Before(slot.Add(time.Hour))
 			label := key
 			if isCurrent {
 				label = key + "*"
 			}
 			out = append(out, bucketSlot{
-				key:       key,
-				label:     label,
-				iso:       h.Format("2006-01-02T15:04"), // "YYYY-MM-DDTHH:00" 与旧规则同格式
-				unixMs:    h.UnixMilli(),
+				key:   key,
+				label: label,
+				iso:   iso, // "YYYY-MM-DDTHH:00" 与旧规则同格式
+				// 前拨日那个不存在的钟点（幽灵槽）归一化后与前一桶同一时刻 →
+				// bucket_unix_ms 会与前一桶相同；key / label / iso 才是权威的。
+				unixMs:    slot.UnixMilli(),
 				isCurrent: isCurrent,
 			})
+			if y == lastY && m == lastM && d == lastD && h == lastH {
+				break
+			}
+			// **按日历小时推进**（墙上时钟 +1），不是 Add(time.Hour)（绝对时长）：
+			//   - 回拨日 01:00 出现两次 → 绝对时长会产出两个 "01:00" 桶（key 撞车、
+			//     数值重复一遍）；按日历推进只出一个，与 SQL 合并两个 1 点的语义一致
+			//   - 前拨日 02:00 不存在 → 绝对时长会跳过它（少一个桶），而 web 的补齐
+			//     逻辑又会补出重复的末桶；按日历推进照样出满 24 个槽（02:00 恒为 0）
+			if h == 23 {
+				h = 0
+				ny, nm, nd := time.Date(y, m, d, 0, 0, 0, 0, loc).AddDate(0, 0, 1).Date()
+				y, m, d = ny, nm, nd
+			} else {
+				h++
+			}
 		}
 		return out
 	case "day":

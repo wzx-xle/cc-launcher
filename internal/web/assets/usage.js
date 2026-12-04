@@ -63,6 +63,18 @@
    */
   var timers = {};
 
+  /* 自定义区间的防抖计时器（两个日期框共用一个：先选起、再选止只打一次接口）。
+   *
+   * **必须在模块作用域** —— applyWindow（点预设）要能掐掉它。放在 bind() 闭包里
+   * 的话，applyWindow 结构上就拿不到：用户选完日期 350ms 内点预设，防抖回调照样
+   * 触发，把已经切好的预设窗口翻回 custom（from/to 已被清空）→ 图表是预设的数据，
+   * 却没有一个预设处于按下态，还挂一条红色警告。 */
+  var rangeTimer = null;
+
+  function cancelRangePending() {
+    if (rangeTimer) { clearTimeout(rangeTimer); rangeTimer = null; }
+  }
+
   /* ------------------------------------------------------------------ */
   /* 小工具                                                               */
   /* ------------------------------------------------------------------ */
@@ -729,6 +741,8 @@
    * 一个窗口生效（后端 from/to 只在 custom 下有意义，但前端状态也要一致，
    * 否则「点预设后日期框还留着上次选的日期」会让人以为区间还在生效）。 */
   function applyWindow(w) {
+    /* 掐掉还没触发的区间防抖 —— 否则它 350ms 后会把刚切好的预设翻回 custom */
+    cancelRangePending();
     state.window = w;
     state.from = '';
     state.to = '';
@@ -754,9 +768,8 @@
     /* 自定义区间：改**任一**日期 → 切到 custom（预设全部取消按下态），防抖
      * 350ms 后取数 —— 与三个筛选框同一套节奏。两个日期框共用一个计时器：
      * 先选起、再选止，只该打一次接口。 */
-    var rangeTimer = null;
     function onRangeInput() {
-      if (rangeTimer) { clearTimeout(rangeTimer); }
+      cancelRangePending();
       rangeTimer = setTimeout(function () {
         rangeTimer = null;
         state.window = 'custom';
