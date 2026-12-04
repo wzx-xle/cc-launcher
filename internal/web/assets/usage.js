@@ -13,7 +13,8 @@
  *   - 重新取数期间保留上一帧画面（降透明度），不闪骨架、不跳布局。
  *
  * 与外壳的接口：window.CCL.views.usage = { activate, deactivate }。
- * deactivate 会停掉自动刷新定时器——视图看不见时没必要每 30 秒打一次接口。
+ * 视图里**没有常驻定时器**了：自动刷新已下线，数据只在「切回用量视图」
+ * 「点刷新」「改筛选条件或切窗口」这三种时刻重新取数。
  */
 (function () {
   'use strict';
@@ -33,14 +34,27 @@
     project: '',
     provider: '',
     model: '',
-    auto: true,
     trendAsTable: false,
     data: null
   };
 
   var inflight = null;   /* 当前在途请求的 AbortController */
-  var timer = null;      /* 自动刷新定时器 */
   var resizeTimer = null;
+
+  /* 三个筛选框。 */
+  var FILTERS = [
+    { id: 'f-project',  key: 'project' },
+    { id: 'f-provider', key: 'provider' },
+    { id: 'f-model',    key: 'model' }
+  ];
+
+  /* 筛选框的防抖计时器，按输入框 id 存表。
+   *
+   * 为什么不放在闭包里：清空按钮要能掐掉"还没触发"的那一次 ——
+   * 用户打完字立刻点 ×，闭包里的计时器谁也碰不着，350ms 到了它照样
+   * 再 load() 一次（值是空，结果无害，但白白多打一次接口）。
+   */
+  var timers = {};
 
   /* ------------------------------------------------------------------ */
   /* 小工具                                                               */
@@ -213,18 +227,6 @@
     box.appendChild(el('div', 'empty', '加载失败：' + msg));
   }
 
-  function scheduleAuto() {
-    if (timer) { clearInterval(timer); timer = null; }
-    if (state.auto) {
-      timer = setInterval(function () {
-        /* 用户正在输入筛选词时不打断 */
-        if (document.activeElement && document.activeElement.tagName === 'INPUT' &&
-            document.activeElement.type === 'text') { return; }
-        load();
-      }, 30000);
-    }
-  }
-
   /* ------------------------------------------------------------------ */
   /* 渲染                                                                 */
   /* ------------------------------------------------------------------ */
@@ -238,7 +240,14 @@
     renderShare('share-provider', data.providers);
     renderShare('share-model', data.models);
     renderSessions(data);
-    $('generated-at').textContent = '更新于 ' + fmtTime(data.generated_at);
+    /* 更新时间藏进「刷新」按钮的 title：悬停可见，不占版面。
+     * 没有数据时不留空 title —— 空属性会让浏览器弹一个空白提示框。 */
+    var refreshBtn = $('refresh');
+    if (data.generated_at) {
+      refreshBtn.title = '更新于 ' + fmtTime(data.generated_at);
+    } else {
+      refreshBtn.removeAttribute('title');
+    }
   }
 
   function renderKpis(data) {
@@ -611,6 +620,12 @@
     load();
   }
 
+  /* syncClear 让清空按钮的显隐跟着输入框的内容走：空的时候没有按钮可点。 */
+  function syncClear(input) {
+    var btn = document.querySelector('.clear[data-clear-for="' + input.id + '"]');
+    if (btn) { btn.hidden = !input.value; }
+  }
+
   function bind() {
     Array.prototype.forEach.call(document.querySelectorAll('.preset'), function (b) {
       b.addEventListener('click', function () { applyWindow(b.dataset.window); });
@@ -618,29 +633,46 @@
 
     $('refresh').addEventListener('click', function () { load(); });
 
-    ['f-project', 'f-provider', 'f-model'].forEach(function (id) {
-      var input = $(id);
-      var key = id === 'f-project' ? 'project' : (id === 'f-provider' ? 'provider' : 'model');
-      var timerId = null;
+    FILTERS.forEach(function (f) {
+      var input = $(f.id);
+      var clear = document.querySelector('.clear[data-clear-for="' + f.id + '"]');
+
+      /* cancelPending 掐掉还没触发的防抖 —— 清空与回车都要用它。 */
+      function cancelPending() {
+        if (timers[f.id]) { clearTimeout(timers[f.id]); timers[f.id] = null; }
+      }
+
       input.addEventListener('input', function () {
-        if (timerId) { clearTimeout(timerId); }
-        timerId = setTimeout(function () {
-          state[key] = input.value.trim();
+        syncClear(input);
+        cancelPending();
+        timers[f.id] = setTimeout(function () {
+          timers[f.id] = null;
+          state[f.key] = input.value.trim();
           load();
         }, 350);
       });
+
       input.addEventListener('keydown', function (e) {
         if (e.key === 'Enter') {
-          if (timerId) { clearTimeout(timerId); }
-          state[key] = input.value.trim();
+          cancelPending();
+          state[f.key] = input.value.trim();
           load();
         }
       });
-    });
 
-    $('auto').addEventListener('change', function (e) {
-      state.auto = e.target.checked;
-      scheduleAuto();
+      if (clear) {
+        clear.addEventListener('click', function (e) {
+          /* 按钮在 label 里：HTML 规范说 label 的激活行为对交互式后代是 no-op，
+             这里再 preventDefault 兜一层（免得某些浏览器把点击转发给输入框）。 */
+          e.preventDefault();
+          cancelPending();
+          input.value = '';
+          state[f.key] = '';
+          syncClear(input);
+          input.focus();
+          load();
+        });
+      }
     });
 
     $('trend-toggle').addEventListener('click', function () {
@@ -670,11 +702,8 @@
   window.CCL.views = window.CCL.views || {};
   window.CCL.views.usage = {
     activate: function () {
-      scheduleAuto();
       load();
     },
-    deactivate: function () {
-      if (timer) { clearInterval(timer); timer = null; }
-    }
+    deactivate: function () { /* 没有常驻定时器 */ }
   };
 })();

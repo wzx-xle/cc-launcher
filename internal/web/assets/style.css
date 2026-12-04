@@ -149,6 +149,29 @@ html, body {
   color: var(--text-secondary);
   font-size: 13px;
 }
+/* 三个筛选框平分筛选行剩下的宽度。
+ *
+ * 为什么不用固定像素：写死 200px 在宽屏浪费、在窄屏溢出；
+ * flex 两头都不坑。min-width 给一个明确下限 —— flex item 默认
+ * min-width:auto，窄容器里不肯缩到内容以下，会把筛选行撑破。
+ */
+.filters .field {
+  flex: 1 1 12em;
+  min-width: 11em;
+}
+/* 标签文字不许换行 —— 窄屏下被挤成竖排的「项\n目」比输入框窄还难看。
+ * 挤的时候让输入框去缩（.field-box 的 min-width: 0）。 */
+.filters .field-label {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+/* field-box 是「输入框 + 框内清空按钮」的定位上下文 */
+.filters .field-box {
+  position: relative;
+  display: inline-flex;
+  flex: 1 1 auto;
+  min-width: 0;
+}
 .filters input[type="text"] {
   font: inherit;
   font-size: 13px;
@@ -156,12 +179,48 @@ html, body {
   background: var(--page);
   border: 1px solid var(--border);
   border-radius: 6px;
-  padding: 4px 8px;
-  width: 9.5em;
+  padding: 4px 24px 4px 8px;   /* 右侧给框内的 × 留位 */
+  width: 100%;
+  min-width: 0;
 }
 .filters input[type="text"]:focus-visible {
   outline: 2px solid var(--series-1);
   outline-offset: 1px;
+}
+/* 清空按钮：绝对定位在输入框**内**右侧（框内而不是框外 —— 看着像输入框的一部分） */
+.filters .clear {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  font: inherit;
+  font-size: 13px;
+  line-height: 1;
+  color: var(--text-secondary);
+  background: transparent;
+  border: 0;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.filters .clear:hover {
+  background: var(--hover-wash);
+  color: var(--text-primary);
+}
+.filters .clear:focus-visible {
+  outline: 2px solid var(--series-1);
+  outline-offset: 1px;
+}
+/* **必须带 [hidden]** —— 上面的 display:inline-flex 是作者样式，
+ * 优先级压过 UA 的 [hidden]{display:none}，不显式写这一条按钮就永远显着。
+ * （同 .sidebar[hidden] / .view[hidden] 的坑） */
+.filters .clear[hidden] {
+  display: none;
 }
 .btn {
   font: inherit;

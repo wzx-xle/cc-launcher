@@ -454,6 +454,12 @@
     host.appendChild(renderFooter());
 
     var status = el('div', 'hint' + (state.status.kind === 'err' ? ' err' : (state.status.kind === 'ok' ? ' ok' : '')));
+    /* **必须有 id="sessions-status"** —— setStatus() 靠它直接改 DOM。
+     * 少了这个 id，setStatus 的 DOM 更新路径就是死代码（getElementById 返回
+     * null 被 `if (!host) return;` 吞掉）→ 只有"后面跟着一次重新渲染"的
+     * 提示才看得见，而"天数必须 ≥ 1""没有超过 N 天的会话"这类**不跟渲染**
+     * 的提示就永远不显示（用户点了没反应，也没有任何解释）。 */
+    status.id = 'sessions-status';
     status.textContent = state.status.text || '';
     host.appendChild(status);
 

@@ -38,12 +38,30 @@
             <button type="button" class="preset" data-window="30d" aria-pressed="false">30 天</button>
             <button type="button" class="preset" data-window="90d" aria-pressed="false">90 天</button>
           </div>
-          <label>项目<input type="text" id="f-project" placeholder="项目名（精确）" autocomplete="off"></label>
-          <label>提供商<input type="text" id="f-provider" placeholder="提供商名（精确）" autocomplete="off"></label>
-          <label>模型<input type="text" id="f-model" placeholder="模型名（精确）" autocomplete="off"></label>
+          <!-- 三个筛选框：平分筛选行的剩余宽度；框内右侧的 × 只在有内容时出现 -->
+          <label class="field">
+            <span class="field-label">项目</span>
+            <span class="field-box">
+              <input type="text" id="f-project" placeholder="项目名（精确）" autocomplete="off">
+              <button type="button" class="clear" data-clear-for="f-project" aria-label="清空项目筛选" hidden>×</button>
+            </span>
+          </label>
+          <label class="field">
+            <span class="field-label">提供商</span>
+            <span class="field-box">
+              <input type="text" id="f-provider" placeholder="提供商名（精确）" autocomplete="off">
+              <button type="button" class="clear" data-clear-for="f-provider" aria-label="清空提供商筛选" hidden>×</button>
+            </span>
+          </label>
+          <label class="field">
+            <span class="field-label">模型</span>
+            <span class="field-box">
+              <input type="text" id="f-model" placeholder="模型名（精确）" autocomplete="off">
+              <button type="button" class="clear" data-clear-for="f-model" aria-label="清空模型筛选" hidden>×</button>
+            </span>
+          </label>
+          <!-- 更新时间由 JS 写进 title（悬停可见），不占版面 -->
           <button type="button" class="btn" id="refresh">刷新</button>
-          <label><input type="checkbox" id="auto" checked> 自动刷新 30s</label>
-          <span class="sub" id="generated-at"></span>
         </section>
 
         <section class="kpis" id="kpis" aria-label="总览"></section>

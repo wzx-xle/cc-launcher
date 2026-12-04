@@ -108,6 +108,31 @@ async function count(sel) {
   return (await page.locator(sel).count());
 }
 
+/* waitSidebarSynced 等前端的会话索引跟服务端对上。
+ *
+ * 为什么需要：删除操作的耗时随机器和数据量变 —— 演示数据里有个 **45MB**
+ * 的巨型会话，把它挪进回收站要写 45MB，慢的机器上 1200ms 根本不够。
+ * 下一条用例要是这时候就去抓左栏，会拿到**删除前**的列表，而左栏是按
+ * TotalSize 排序的（删除会让 TotalSize 变 → 顺序翻转）→ 按**下标**点
+ * 就点错项目（实测：期望 24 个 memory 文件，点到的却是另一个项目的 5 个）。
+ *
+ * 判据：左栏「全部」那一项写着会话数，跟服务端返回的会话数对上 = 前端刷新完了。
+ * （"全部"那一项用的是 state.sessions.length —— 项目筛选只影响主表，
+ *   不影响这个数，所以拿它当同步信号是准的。）
+ *
+ * ⚠️ 回调在**页面里**跑 —— TOKEN 这类 Node 侧的变量必须当参数传进去。 */
+async function waitSidebarSynced() {
+  await page.waitForFunction(async (token) => {
+    const item = document.querySelector('#sidebar .side-item');
+    const m = item && /(\d+)\s*个会话/.exec(item.textContent || '');
+    if (!m) { return false; }
+    const r = await fetch('/api/sessions?token=' + token);
+    if (!r.ok) { return false; }
+    const api = await r.json();
+    return api.sessions.length === Number(m[1]);
+  }, TOKEN, { timeout: 60000, polling: 500 });
+}
+
 /* PROJECTS_DIR 是会话目录在**宿主**上的路径（容器里是 bind mount）。
  *
  * 有了它，测试可以自己造会话数据 —— 不用依赖前面用例留下的状态。
@@ -153,6 +178,16 @@ before(async () => {
   });
   page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   errors = watch(page);
+  /* 盯住 setInterval —— 用量页以前每 30 秒轮询一次数据，自动刷新下线后
+   * 前端不该再注册任何定时器。这个钩子在页面脚本之前跑。 */
+  await page.addInitScript(() => {
+    window.__intervals = [];
+    const orig = window.setInterval;
+    window.setInterval = function (fn, delay, ...rest) {
+      window.__intervals.push(delay);
+      return orig.call(window, fn, delay, ...rest);
+    };
+  });
   /* confirm 一律放行（破坏性流程要真跑），同时把内容记下来给断言用。
    * 只能有**一个** dialog handler —— 两个 handler 会抢同一个 dialog
    * ("Cannot accept dialog which is already handled")。 */
@@ -193,16 +228,30 @@ test('页面加载：四个视图都在，没有任何报错', async () => {
   assertNoErrors('加载');
 });
 
+/* visibleButtons 返回视图里**可见**的按钮。
+ *
+ * 为什么只点可见的：筛选框里的清空按钮（×）在输入框为空时是 hidden 的
+ * —— Playwright 的 locator.click() 会一直等到超时，测试会红。
+ * 页面没坏，是"所有按钮都点得到"这个假设在新 UI 下不成立。 */
+async function visibleButtons(sel) {
+  const all = await page.$$(sel);
+  const out = [];
+  for (const b of all) {
+    if (await b.isVisible()) { out.push(b); }
+  }
+  return out;
+}
+
 test('用量视图：所有按钮点一遍都不报错', async () => {
   resetErrors();
   await gotoView('usage');
-  const btns = await page.$$('#view-usage button');
-  assert.ok(btns.length > 0, '用量视图一个按钮都没有');
+  let btns = await visibleButtons('#view-usage button');
+  assert.ok(btns.length > 0, '用量视图一个可见按钮都没有');
   for (let i = 0; i < btns.length; i++) {
-    const btns2 = await page.$$('#view-usage button');
-    if (i >= btns2.length) { break; }
-    const label = (await btns2[i].textContent()) || ('#' + i);
-    await click(btns2[i], '用量视图按钮「' + label.trim() + '」');
+    btns = await visibleButtons('#view-usage button');
+    if (i >= btns.length) { break; }
+    const label = (await btns[i].textContent()) || ('#' + i);
+    await click(btns[i], '用量视图按钮「' + label.trim() + '」');
   }
   /* 筛选与开关 */
   await page.fill('#f-project', 'cc-launcher');
@@ -210,6 +259,74 @@ test('用量视图：所有按钮点一遍都不报错', async () => {
   await page.fill('#f-project', '');
   await page.waitForTimeout(150);
   assertNoErrors('用量视图筛选');
+});
+
+test('用量视图：筛选框的清空按钮能清掉筛选', async () => {
+  resetErrors();
+  await gotoView('usage');
+
+  const input = page.locator('#f-project');
+  const clear = page.locator('.clear[data-clear-for="f-project"]');
+
+  /* 空的时候不该有清空按钮可点 */
+  assert.equal(await clear.count(), 1, '清空按钮不在 DOM 里');
+  assert.ok(!(await clear.isVisible()), '输入框为空时不该出现清空按钮');
+
+  /* 记下打到 /api/stats 的请求 —— 清空后不该再带 project 参数 */
+  const reqs = [];
+  const onReq = (r) => { if (r.url().includes('/api/stats')) { reqs.push(r.url()); } };
+  page.on('request', onReq);
+
+  await input.fill('cc-launcher');
+  await page.waitForTimeout(600);           /* 等 350ms 的防抖过去 */
+  assert.ok(await clear.isVisible(), '输入框有内容时清空按钮该出现');
+  assert.ok(reqs.filter((u) => u.includes('project=')).length > 0, '该打出带 project 的请求');
+
+  reqs.length = 0;
+  await clear.click();
+  await page.waitForTimeout(600);
+  page.off('request', onReq);
+
+  assert.equal(await input.inputValue(), '', '清空后输入框应为空');
+  assert.ok(!(await clear.isVisible()), '清空后清空按钮该消失');
+  assert.equal(reqs.filter((u) => u.includes('project=')).length, 0, '清空后的请求不该再带 project');
+  assertNoErrors('用量视图清空按钮');
+});
+
+test('用量视图：不再周期性刷新', async () => {
+  resetErrors();
+  await gotoView('usage');
+
+  /* 自动刷新开关已经下线 */
+  assert.equal(await page.locator('#auto').count(), 0, '自动刷新开关不该还在');
+  assert.equal(await page.locator('#generated-at').count(), 0, '「更新于 …」不该再有独立元素');
+
+  /* 首次加载（用量视图是默认视图）之后：不该注册任何定时器
+   * （以前这里是 30000 —— 每 30 秒轮询一次 /api/stats） */
+  const atLoad = await page.evaluate(() => window.__intervals || []);
+  assert.deepEqual(atLoad, [], '用量视图不该注册 setInterval');
+
+  /* 切走再切回：也不该注册定时器
+   * （清空数组放在切到 sessions **之后** —— 只看"切回用量视图"这一段，
+   *   别的视图将来加了定时器也不该让这条用例红） */
+  await page.click('.nav-btn[data-view="sessions"]');
+  await page.waitForTimeout(300);
+  await page.evaluate(() => { window.__intervals = []; });
+  await page.click('.nav-btn[data-view="usage"]');
+  await page.waitForTimeout(300);
+  const afterSwitch = await page.evaluate(() => window.__intervals || []);
+  assert.deepEqual(afterSwitch, [], '切回用量视图时不该注册 setInterval');
+
+  /* 停在页面上不动也不该自己发请求 */
+  await page.waitForTimeout(600);        /* 先把上一条用例遗留的防抖放完 */
+  const reqs = [];
+  const onReq = (r) => { if (r.url().includes('/api/stats')) { reqs.push(r.url()); } };
+  page.on('request', onReq);
+  await page.waitForTimeout(3000);
+  page.off('request', onReq);
+  assert.equal(reqs.length, 0, '用量页停留时不该自己发 /api/stats 请求');
+
+  assertNoErrors('用量视图自动刷新');
 });
 
 /* ensureChartVisible 保证趋势图是**可见**的（不是表格视图）。
@@ -407,14 +524,57 @@ test('会话视图：阈值删除的按钮文案跟着天数变', async () => {
   /* 真跑一次（days=1 → 演示数据里 1 天前的老会话会被删） */
   await input.fill('1');
   await page.waitForTimeout(150);
+  /* 删除前的「全部」计数 —— 删完会变小，用它当"这次删除落地了"的信号。
+   *
+   * **别用固定等待**：这次删的是 45MB 的巨型会话（挪进回收站要写 45MB），
+   * 耗时随机器和数据量变 —— 1200ms 在慢的机器上不够，删除还在飞的时候
+   * 下一条用例就去抓左栏 → 拿到**删除前**的列表，而左栏按 TotalSize 排序
+   * （删除会让 TotalSize 变 → 顺序翻转）→ 按下标点就点错项目。
+   *
+   * 判据要**两个**一起成立才算这次删除落地了：计数变了（前端按新索引重渲染了）
+   * **且**状态栏报了结论。状态栏那半句要宽松些 —— 演示数据里若没有超过 N 天的
+   * 会话，服务端会说"没有超过 N 天的会话"（那也是结论，不是卡住）。 */
+  const beforeAll = await text('#sidebar .side-item .sub');
   await click(page.locator('#view-sessions .toolbar button.btn.danger'), '阈值删除');
-  await page.waitForTimeout(1200);
+  try {
+    await page.waitForFunction((prev) => {
+      const el = document.querySelector('#sidebar .side-item .sub');
+      const s = document.getElementById('sessions-status');
+      const st = (s && s.textContent) || '';
+      return (!!el && el.textContent !== prev) && /已删除|失败|没有超过/.test(st);
+    }, beforeAll, { timeout: 60000 });
+  } catch (e) {
+    const st = await text('#sessions-status');
+    const now = await text('#sidebar .side-item .sub');
+    assert.fail('阈值删除没落地：状态栏「' + st + '」，左栏「' + now + '」（删除前「' + beforeAll + '」）：' + e.message);
+  }
   assertNoErrors('阈值删除');
+});
+
+/* 状态栏必须有 id —— setStatus() 靠它直接改 DOM。
+ *
+ * 少了这个 id，setStatus 的 DOM 更新路径就是死代码 → **不跟重新渲染的提示
+ * 永远不显示**：天数填 0（"天数必须 ≥ 1"）、没有可删的会话（"没有超过 N 天的
+ * 会话"）—— 用户点了没反应，也没有任何解释（2026-12-03 实施时发现）。 */
+test('会话视图：阈值删除的非法天数要有提示（状态栏不是死的）', async () => {
+  resetErrors();
+  await gotoView('sessions');
+  const input = page.locator('#prune-days');
+  await input.fill('0');
+  await page.waitForTimeout(150);
+  await click(page.locator('#view-sessions .toolbar button.btn.danger'), '阈值删除（天数=0）');
+  await page.waitForTimeout(400);
+  const st = await text('#sessions-status');
+  assert.ok(/天数必须/.test(st), '天数填 0 没有提示（状态栏「' + st + '」）');
+  assertNoErrors('阈值删除非法天数');
 });
 
 test('会话视图：整项目删除（确认框要报 memory 文件数）', async () => {
   resetErrors();
   await gotoView('sessions');
+
+  /* 先等前端跟服务端对上 —— 前一条用例刚删过一批会话，左栏可能还是旧的 */
+  await waitSidebarSynced();
 
   /* 挑一个**有 memory 文件**的项目 —— 确认框要报它。
    * （没 memory 的项目不该提 memory：确认框只在真的有 memory 时才加那句警告） */
@@ -422,15 +582,24 @@ test('会话视图：整项目删除（确认框要报 memory 文件数）', asy
   const idx = api.projects.findIndex((p) => p.memory_files > 0);
   assert.ok(idx >= 0, '演示数据里没有带 memory 文件的项目');
   const memCount = api.projects[idx].memory_files;
+  const wantId = api.projects[idx].id;
 
-  /* 左栏第 0 项是「全部」，项目项从第 1 项开始（顺序与 API 一致）。
+  /* 左栏第 0 项是「全部」，项目项从第 1 项开始。
    *
    * **先切到「全部」** —— 左栏项目项是 **toggle**（再点一次切回「全部」），
    * 而用例共享同一个页面，前面的用例可能已把筛选停在某个项目上了。
    * 不先归位的话，这里点下去可能反而切走。 */
   await click((await page.$$('#sidebar .side-item'))[0], '左栏「全部」');
   await page.waitForTimeout(400);
-  await click((await page.$$('#sidebar .side-item'))[idx + 1], '左栏项目');
+  /* 按**项目 ID** 找那一项，不按**下标**。
+   *
+   * 为什么：左栏按 TotalSize 排序，而删除会让 TotalSize 变 → 顺序翻转。
+   * 用下标定位的前提是"左栏顺序与服务端一致"，而这条前提在**删除进行中**
+   * 就不成立了（前端刷新完之前，左栏可能正在重排）。项目 ID 挂在按钮上
+   * （data-project-id），定位与顺序无关。 */
+  const projBtn = page.locator('#sidebar .side-item[data-project-id="' + wantId + '"]');
+  assert.equal(await projBtn.count(), 1, '左栏里找不到项目 ' + wantId);
+  await click(projBtn, '左栏项目');
   await page.waitForTimeout(400);
 
   /* 捕获确认框的内容（全局 dialog handler 负责 accept，这里只记内容） */

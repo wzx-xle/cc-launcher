@@ -55,10 +55,18 @@ func TestUI_ServesShellWithFourViews(t *testing.T) {
 		`id="kpis"`, `id="trend"`, `id="trend-table"`, `id="legend"`,
 		`id="share-project"`, `id="share-provider"`, `id="share-model"`,
 		`id="sessions"`, `id="f-project"`, `id="f-provider"`, `id="f-model"`,
-		`id="refresh"`, `id="auto"`, `id="trend-toggle"`, `id="generated-at"`,
+		`id="refresh"`, `id="trend-toggle"`,
+		`data-clear-for="f-project"`, `data-clear-for="f-provider"`, `data-clear-for="f-model"`,
 	} {
 		if !strings.Contains(html, id) {
 			t.Errorf("用量视图应保留 %s", id)
+		}
+	}
+	// 自动刷新开关与常驻的「更新于 …」已下线（usage-filter-clear-and-no-auto-refresh）：
+	// 更新时间改藏进「刷新」按钮的 title 属性。
+	for _, gone := range []string{`id="auto"`, `id="generated-at"`, `自动刷新`} {
+		if strings.Contains(html, gone) {
+			t.Errorf("用量视图不应再有 %s", gone)
 		}
 	}
 	// 主题开关搬到了外壳

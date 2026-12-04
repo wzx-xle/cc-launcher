@@ -36,6 +36,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   - **`--open` 打开 `--host` 的第一条**（没给 `--host` 才回退 `127.0.0.1`）—— 不是"自动发现的第一条"：那是有线 / 无线 / 隧道里按接口顺序的第一个，**用户当前未必连着它所在的网络**
   - **ccl 不做连通性检查**：`--host` 的域名能不能用（DNS 要解析到本机、4318 端口要可达）得自己保证 —— `ccl web` 的契约是"打印 URL"，不是"探活"
   - **安全面**：URL 里带 token，链接变多 = token 在终端历史 / 截图 / 工单里留痕变多；`--host` 指向公网域名 = token 暴露公网（拿到它等于能改本机 provider 明文凭证与 `CLAUDE.md`）。`--host` 是显式 opt-in，随时 `ccl web --rotate` 作废
+- **用量页的三个筛选框能一键清空了**：输入框右侧有个 ×，只在框里有内容时出现；点一下清空输入、重置该条筛选、立刻重新取数（顺手掐掉还没触发的防抖，免得连打两次接口）
+  - **为什么**：筛选是**精确匹配**（输入 `minimax` 只命中 `minimax` 那一项），打错一个字符就是"筛出 0 条"和"筛出想要的那条"的区别 —— 而原来没有清空入口，只能按住退格逐字删，很容易删漏
+  - **顺手把三个框拉长了**：原来是 `width: 9.5em`（13px 字号下约 124px），放不下 `MiniMax-M3.1-Flash[1m]` 这种 22 字符的模型名。现在三个框**平分筛选行剩下的宽度**，宽屏吃得下，窄屏自然换行（不横向滚动）
+- **「刷新」按钮现在带更新时间**：悬停「刷新」能看到「更新于 2026-12-03 14:32」。原来是常驻在筛选行末尾的一句「更新于 …」—— 那句话只在用户想确认"这数字是什么时候的"时才有意义，不该天天挂在眼前
 
 ### Fix
 - **看板的 K/M 进位与后端对齐**：前端的 `fmtCompact` 原本**没有**后端 `humanizeTokens` 的 999500 阈值 —— 999,500~999,999 这段两边显示不一致（看板 `1000K` / CLI `1.00M`），K 到 1000 还不进位看着别扭。现在前端照抄后端规则（阈值 + 精度 + 边界写法全一致），23 个边界值实测**逐字相同**
@@ -43,6 +47,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - **用量页「会话明细」与上面那排占比图之间补上 16px 间距**：`.grid3` 里的三张卡被清掉了 `margin-bottom`（行内三张卡不该各自带间距），但**容器本身**没有下边距 → 后面那张卡直接贴上来。给 `.grid3` 补 `margin-bottom: 16px`（与 `.card` 一致）
 - **`_` 当通配符的 bug**（老实现只转义了 `%`）：SQLite 的 `_` 匹配任意**单个**字符，项目名 `my_project` 会命中 `myXproject`、`my-project`。新实现**完全不用 LIKE**（路径末段用 `substr` 取最后 N 个字符做等值比较），两个毛病一起消失 —— 不用 `ESCAPE` 子句，也不用转义函数
 - **`CountSessionsInWindow` 自己抄了一份过滤实现**（`internal/stats/count.go` 里另写了一遍 LIKE，没走共用的 `filterClause`）：抄的地方不同步改就会**静默对不上**（页面上"会话数"与明细行数不一致，而且**没有任何测试会红** —— 两边各自都有测试，各自都"对"，只是对得不一样）。现在改用共用的 `filterClause`，并补了断言守门
+- **会话视图的状态栏提示有一半永远不显示**（`setStatus()` 找的是 `#sessions-status`，但页面上**根本没有这个 id** —— 从「会话」视图诞生的那天起就没给过，`if (!host) return;` 把这条路径悄悄吞了）：状态文案只能靠**下一次重新渲染**带出来，于是**不跟渲染的提示就丢了** —— 天数填 0（"天数必须 ≥ 1"）、没有超过 N 天的会话（"没有超过 N 天的会话"）这两条，用户点了**没反应、也没有任何解释**。补上 `id="sessions-status"`（一行），`setStatus` 的 DOM 更新路径才真正通
 
 ### Tests
 - **新增 `TestAPIStats_NoCostFields`**：`/api/stats` 的顶层字段清单做**双向契约**（多一个少一个都红）+ 嵌套结构（totals / sessions / buckets / 三个 breakdown）里任何名字含 cost 的键都不许有 —— 之前"字段没了"**没有任何测试守着**，将来谁加回来都没人发现
@@ -59,6 +64,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - **端到端断言 `runWeb` 真的会调校验**：`TestRunWebRejectsBadHost` / `TestRunWebRejectsTooManyHosts` 断言报错退出且**不打印任何看板 URL** —— 纯单测只证明"校验函数本身对"，不证明"runWeb 调了它"
 - **变异测试验证测试本身有效**：6 个变异（不过滤虚拟网桥 / 上限不截断 / 校验放水 / 不去重 / `--host` 也被上限卡住 / `--open` 忽略 `--host`）全部被新测试抓住；还原后全绿
 - **`cmd/cc-launcher/web_smoke_test.go`**：`ccl web --help` 的选项段断言补上 `--host`；`ccl __complete web ""` 的候选断言补上 `--host`
+- **e2e 新增 2 条**（`internal/web/e2e/console.test.mjs`）：① 筛选框的清空按钮（输入后出现 → 点它 → 输入框变空、按钮消失、请求不再带该筛选参数）；② 用量页不再周期性刷新 —— 用 `page.addInitScript` 盯住 `setInterval`（前端现在**一个**定时器都不该注册），比干等 30 秒确定又快
+- **e2e「所有按钮点一遍」改成只点可见按钮**：筛选框里的清空按钮在框为空时是 `hidden` 的，Playwright 点不可见元素会一直等到超时 → 用例会红。页面没坏，是"所有按钮都点得到"这个假设在新 UI 下不成立
+- **Go 单测补了反向断言**（`internal/web/assets_test.go`）：`id="auto"` / `id="generated-at"` / 「自动刷新」字样都**不该**再出现在页面上（以前只有"该有的元素都在"的正向断言，删元素没人发现）
+- **e2e 修掉一处时序竞态**（`会话视图：整项目删除（确认框要报 memory 文件数）` 会间歇性红）：用例**按下标**点左栏项目，而左栏是按 TotalSize 排序的 —— 前一条用例刚删掉 45MB 的巨型会话 → TotalSize 变 → 顺序翻转 → 点到的项目跟断言的那个不是同一个（实测：期望 24 个 memory 文件，点到的却是另一个项目的 5 个）。现在改成**按项目 ID 定位**（按钮上的 `data-project-id`，与顺序无关），删除后**等前端与服务端同步**（左栏「全部」的会话数对上服务端的）而不是固定等 1200ms（挪 45MB 进回收站的耗时随机器和数据量变）
 
 ### Docs
 - **`README.md`**：用量看板一节去掉 cost 描述、token → 词元；桶表列清单改成 `… | TOTAL` 并写明为什么没有 COST_USD 列；隐私默认一节写明"cost 仍入库，只是不展示"
@@ -66,6 +75,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - **`README.md`**：用量看板一节补上"最多 5 个地址 + `--host`"与新的趋势图形态；`ccl stats` 三个筛选 flag 的示例从子串改成精确
   - 顺带修上一版（`web-url-multi-host`）漏掉的一处：README 里还写着"`ccl web` 会打印两个地址" —— 那次只改了 `docs/web-console.md` 与 CHANGELOG，**漏了 README**
 - **`docs/web-console.md`**：新增「访问地址：`ccl web` 打印哪些 URL」一节 —— 自动发现的 5 条上限、虚拟网桥过滤规则、VPN 保留、`--host` 的语义与边界；安全一节补「URL 越多 = token 留痕越多」
+- **`README.md`**：用量看板一节去掉「30s 自动刷新」，改成「手动刷新（悬停「刷新」按钮能看到数据更新时间；页面不做定时轮询）」+ 筛选框带一键清空
 
 ### Compatibility
 - **JSON 契约 breaking**：`ccl stats --json` 与 `GET /api/stats` 的输出**不再有** `cost_usd`（`projects` / `providers` / `models` 也不再 `cost_share`）。消费方需同步
@@ -73,8 +83,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - 看板少一张 KPI 卡、趋势图少一条折线与一根右轴、两张表各少一列
 - **筛选从子串匹配改成精确匹配 = 语义收窄**：原来能匹配的更少了。依赖旧行为的脚本（拿 `--provider minimax` 当前缀用）会拿到更少的结果 —— 这是有意的（原来那种"输入一个前缀拿到 5 个 provider"的行为不是用户想要的）
 - 趋势图由上下双面板变为单面板双轴；**双 y 轴是图表的"第一大反模式"**（两个刻度的相对位置是任意的，会暗示数据里没有的关联）—— 用户明确要求合并，实现时用独立标注的右轴 + 与柱区分开的墨色 + 表面 halo 把误导性压到最低
+- **看板不再每 30 秒自动刷新**：筛选行末尾的「自动刷新 30s」开关下线了。数据只在**三种**时刻重新取数 —— 切回用量视图、点「刷新」、改筛选条件或切时间窗口
+  - **为什么**：数据源是本地 session 文件，30 秒轮询回来的绝大多数结果和上一次一模一样 —— 纯浪费；而且留一个"看不见也关不掉"的后台轮询是最坏的一种（用户想停都停不了）
+  - **代价**：控制台一直开着不动的话，数字会停在你打开它那一刻（切走再切回用量视图会重载）。更新时间藏进「刷新」按钮的 title 作为折中 —— 悬停可见，不占版面
 
 ### OpenSpec
+- **归档 `usage-filter-clear-and-no-auto-refresh` change**（`openspec/changes/archive/2026-12-03-usage-filter-clear-and-no-auto-refresh/`）：`web-usage-stats` spec **改写 1 条**（"the dashboard supports window switching, filtering and refresh" —— 去掉"自动刷新默认开启、30 秒间隔、可关闭"，改成"**不轮询** + 筛选框**可清空** + 筛选框**平分筛选行** + **刷新按钮携带更新时间**"）
+  - **MODIFIED 写的是整条新版本**（不是改动那几行）—— 归档是整条替换，delta 里没提到的旧场景会被静默吞掉（2026-11-30 实测过）。归档后已 diff 主 spec：那条 requirement 场景数 **8 → 11**（删 2 条自动刷新、增 5 条），**一条没被吞**，归档 delta 与主 spec 逐字一致
 - **归档 `usage-trend-combo-exact-filter` change**（`openspec/changes/archive/2026-12-03-usage-trend-combo-exact-filter/`）：`web-usage-stats` spec **改写 2 条**（"the dashboard exposes a JSON stats endpoint" —— 三个筛选参数改精确；"the dashboard page renders the usage overview" —— 趋势图合并成单面板双轴 + 悬停一次给全）、`stats-query` spec **改写 3 条**（`--project` / `--model` / `--provider` 三个子串语义改精确）、`time-buckets` spec **改写 1 条**（"同样的子串语义"→"同样的精确语义"，并补一条"桶表与基础查询选中同一批 session"）
   - **写 delta 时用脚本逐段比对主 spec**：抓到 3 处问题 —— 一处场景措辞被手滑改掉（"OS version" 写成 "host identifier"）、一处场景标题被改名、一处场景（`--provider and --project are combinable`）**整个丢掉**。MODIFIED 是整条替换，不比对就会静默吞掉
 - **归档 `web-url-multi-host` change**（`openspec/changes/archive/2026-12-03-web-url-multi-host/`）：`web-usage-stats` spec **改写 1 条**（"ccl web is the entry point to the dashboard" —— 链接条数上限、虚拟网卡过滤、`--host` 追加与校验、`--open` 目标）；`cli-help` spec **改写 1 条**（web 的 flag 清单补上 `--host`）；`cli-shell-completion` spec **改写 1 条**（web 的 flag 清单补上 `--host`，"flag 清单自动同步"那条补上 `fs.Var(...)` 这一种注册方式）
