@@ -707,3 +707,307 @@ func assertNoCostKey(t *testing.T, v any, where string) {
 		}
 	}
 }
+
+/* ---------------------------------------------------------------------- */
+/* 窗口：today / yesterday / custom 区间（usage-custom-range-tooltip）      */
+/* ---------------------------------------------------------------------- */
+
+// rangeNow 是窗口测试的固定"当前时刻"（本地时区）。
+func rangeNow() time.Time { return time.Date(2026, 9, 30, 17, 30, 0, 0, time.Local) }
+
+// makeRangeDB 造一个 db：每个时间戳一条 session + 一条 input=100 的 metric。
+//
+// 时间戳由调用方给 —— 窗口测试要的是"区间内外都有活动"，固定时刻的数据做不到。
+func makeRangeDB(t *testing.T, path string, stamps ...time.Time) {
+	t.Helper()
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS sessions (
+		id TEXT PRIMARY KEY,
+		started_at INTEGER NOT NULL,
+		ended_at INTEGER,
+		provider TEXT NOT NULL DEFAULT '',
+		provider_endpoint TEXT NOT NULL DEFAULT '',
+		cwd TEXT NOT NULL DEFAULT '',
+		model TEXT NOT NULL DEFAULT ''
+	)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS metrics (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		session_id TEXT NOT NULL,
+		name TEXT NOT NULL,
+		value REAL NOT NULL,
+		labels TEXT NOT NULL DEFAULT '{}',
+		captured_at INTEGER NOT NULL
+	)`); err != nil {
+		t.Fatal(err)
+	}
+
+	for i, ts := range stamps {
+		id := fmt.Sprintf("s%d", i)
+		ms := ts.UnixMilli()
+		if _, err := db.Exec(`INSERT INTO sessions (id, started_at, provider, cwd, model)
+			VALUES (?, ?, 'anthropic', '/home/u/cc-launcher', 'claude-opus')`, id, ms); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`INSERT INTO metrics (session_id, name, value, labels, captured_at)
+			VALUES (?, 'claude_code.token.usage', 100, '{"type":"input"}', ?)`, id, ms); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// newRangeServer 造一个**注入时钟**的 server（窗口边界必须可重现）。
+func newRangeServer(t *testing.T, now time.Time, stamps ...time.Time) (*httptest.Server, *Server) {
+	t.Helper()
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "telemetry.db")
+	makeRangeDB(t, dbPath, stamps...)
+	tokenPath := filepath.Join(dir, TokenFileName)
+
+	srv, err := NewServer(Options{
+		DBPath:    dbPath,
+		TokenPath: tokenPath,
+		Now:       func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	srv.Mount(mux)
+	ts := httptest.NewServer(mux)
+	t.Cleanup(ts.Close)
+	return ts, srv
+}
+
+// authedClient 先访问 /ui?token= 拿 cookie，之后直接打 API。
+func authedClient(t *testing.T, ts *httptest.Server, srv *Server) *http.Client {
+	t.Helper()
+	jar, _ := newJar()
+	client := &http.Client{Jar: jar}
+	resp, err := client.Get(ts.URL + "/ui?token=" + srv.Token())
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	return client
+}
+
+// getStatsRaw 返回 (status, body) —— 400 用例要看状态码与错误信息。
+func getStatsRaw(t *testing.T, client *http.Client, url string) (int, []byte) {
+	t.Helper()
+	resp, err := client.Get(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp.StatusCode, body
+}
+
+// TestAPI_CustomWindow_DailyBuckets 断言自定义区间出**区间内**的日桶、
+// totals 不含区间外数据（老实现没有上界：桶一路长到今天、totals 混进之后的用量）。
+func TestAPI_CustomWindow_DailyBuckets(t *testing.T) {
+	// now=2026-09-30 → 保留期最早一天是 2026-07-03，区间取 8/1~8/31（区间内）
+	inside := time.Date(2026, 8, 15, 12, 0, 0, 0, time.Local)
+	outside := time.Date(2026, 9, 20, 12, 0, 0, 0, time.Local)
+	ts, srv := newRangeServer(t, rangeNow(), inside, outside)
+	client := authedClient(t, ts, srv)
+
+	data := fetchStats(t, client, ts.URL+"/api/stats?window=custom&from=2026-08-01&to=2026-08-31")
+	if data.Window != "custom" {
+		t.Fatalf("window 应为 custom, got %q", data.Window)
+	}
+	if len(data.Buckets) != 31 {
+		t.Fatalf("8/1~8/31 应有 31 个日桶, got %d", len(data.Buckets))
+	}
+	if data.Buckets[0].BucketISO != "2026-08-01" {
+		t.Errorf("首桶 iso: want 2026-08-01, got %q", data.Buckets[0].BucketISO)
+	}
+	if last := data.Buckets[len(data.Buckets)-1]; last.BucketISO != "2026-08-31" {
+		t.Errorf("末桶 iso: want 2026-08-31, got %q", last.BucketISO)
+	}
+	for _, b := range data.Buckets {
+		if b.BucketISO > "2026-08-31" {
+			t.Errorf("桶 %q 越出区间", b.BucketISO)
+		}
+	}
+	if data.Totals.Input != 100 {
+		t.Errorf("totals 不该含区间外（9/20）的数据: want 100, got %d", data.Totals.Input)
+	}
+	if len(data.Sessions) != 1 {
+		t.Errorf("sessions 应只剩区间内 1 条, got %d", len(data.Sessions))
+	}
+	if data.Totals.Sessions != 1 {
+		t.Errorf("会话数应只数区间内的: want 1, got %d", data.Totals.Sessions)
+	}
+}
+
+// TestAPI_CustomWindow_SingleDayHourly 断言单日区间出小时桶。
+func TestAPI_CustomWindow_SingleDayHourly(t *testing.T) {
+	inside := time.Date(2026, 8, 15, 12, 0, 0, 0, time.Local)
+	ts, srv := newRangeServer(t, rangeNow(), inside)
+	client := authedClient(t, ts, srv)
+
+	data := fetchStats(t, client, ts.URL+"/api/stats?window=custom&from=2026-08-15&to=2026-08-15")
+	if len(data.Buckets) != 24 {
+		t.Fatalf("单日区间应有 24 个小时桶, got %d", len(data.Buckets))
+	}
+	for _, b := range data.Buckets {
+		if !strings.HasPrefix(b.BucketISO, "2026-08-15") {
+			t.Errorf("桶 %q 不属于 8/15", b.BucketISO)
+		}
+	}
+}
+
+// TestAPI_CustomWindow_Invalid 断言五种非法区间一律 400，且错误信息说清是哪条。
+func TestAPI_CustomWindow_Invalid(t *testing.T) {
+	now := rangeNow()
+	earliest := now.AddDate(0, 0, -89)
+	tooOld := now.AddDate(0, 0, -90)
+
+	cases := []struct {
+		name  string
+		query string
+		want  string // 错误信息里必须出现的片段
+	}{
+		{"缺 from 和 to", "?window=custom", "from"},
+		{"缺 to", "?window=custom&from=2026-08-01", "to"},
+		{"缺 from", "?window=custom&to=2026-08-31", "from"},
+		{"格式非法", "?window=custom&from=2026-8-1&to=2026-08-31", "2026-8-1"},
+		{"不存在的日期", "?window=custom&from=2026-02-30&to=2026-08-31", "2026-02-30"},
+		{"起止颠倒", "?window=custom&from=2026-08-31&to=2026-08-01", "颠倒"},
+		{"终点在未来", "?window=custom&from=2026-08-01&to=2999-01-01", "未来"},
+		{"超出保留期", "?window=custom&from=" + tooOld.Format("2006-01-02") +
+			"&to=" + tooOld.Format("2006-01-02"), "保留"},
+	}
+	ts, srv := newRangeServer(t, now)
+	client := authedClient(t, ts, srv)
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			code, body := getStatsRaw(t, client, ts.URL+"/api/stats"+tc.query)
+			if code != http.StatusBadRequest {
+				t.Fatalf("want 400, got %d (body=%s)", code, body)
+			}
+			var errBody map[string]string
+			if err := json.Unmarshal(body, &errBody); err != nil {
+				t.Fatalf("错误响应不是 JSON: %s", body)
+			}
+			if !strings.Contains(errBody["error"], tc.want) {
+				t.Errorf("错误信息应点明违规项（want 含 %q）, got %q", tc.want, errBody["error"])
+			}
+		})
+	}
+
+	// 边界：to = 今天 - 89 天合法（恰好 90 个日历日）
+	data := fetchStats(t, client, ts.URL+"/api/stats?window=custom&from="+
+		earliest.Format("2006-01-02")+"&to="+earliest.Format("2006-01-02"))
+	if len(data.Buckets) != 24 {
+		t.Errorf("保留期边界（今天-89 天）应合法且出 24 个小时桶, got %d", len(data.Buckets))
+	}
+}
+
+// TestAPI_CustomWindow_IgnoredWhenNotCustom 断言非 custom 窗口下 from/to 被忽略
+// （spec：MUST be ignored otherwise）—— 不能因为多带了参数就 400。
+func TestAPI_CustomWindow_IgnoredWhenNotCustom(t *testing.T) {
+	ts, srv := newRangeServer(t, rangeNow(), rangeNow().Add(-2*time.Hour))
+	client := authedClient(t, ts, srv)
+
+	data := fetchStats(t, client, ts.URL+"/api/stats?window=7d&from=2026-08-01&to=2026-08-31")
+	if data.Window != "7d" {
+		t.Fatalf("window 应为 7d, got %q", data.Window)
+	}
+	if len(data.Buckets) != 7 {
+		t.Fatalf("7d 应有 7 个桶（from/to 被忽略）, got %d", len(data.Buckets))
+	}
+}
+
+// TestAPI_TodayAnd24hWindows 断言 today 与 24h 同窗口（都是 24 个小时桶），
+// 只是响应里的 window 字段各自保留原值。
+func TestAPI_TodayAnd24hWindows(t *testing.T) {
+	ts, srv := newRangeServer(t, rangeNow(), rangeNow().Add(-2*time.Hour))
+	client := authedClient(t, ts, srv)
+
+	today := fetchStats(t, client, ts.URL+"/api/stats?window=today")
+	if today.Window != "today" {
+		t.Errorf("window 应为 today, got %q", today.Window)
+	}
+	alias := fetchStats(t, client, ts.URL+"/api/stats?window=24h")
+	if alias.Window != "24h" {
+		t.Errorf("window 应为 24h, got %q", alias.Window)
+	}
+	if len(today.Buckets) != 24 || len(alias.Buckets) != 24 {
+		t.Fatalf("today / 24h 都应有 24 个小时桶, got %d / %d", len(today.Buckets), len(alias.Buckets))
+	}
+	for i := range today.Buckets {
+		if today.Buckets[i].BucketISO != alias.Buckets[i].BucketISO {
+			t.Errorf("today 与 24h 的桶边界应逐个相同: [%d] %q vs %q",
+				i, today.Buckets[i].BucketISO, alias.Buckets[i].BucketISO)
+		}
+	}
+	// 恰好一个 current 桶（当前小时）
+	var current int
+	for _, b := range today.Buckets {
+		if b.IsCurrent {
+			current++
+		}
+	}
+	if current != 1 {
+		t.Errorf("今日窗口应恰好 1 个 current 桶, got %d", current)
+	}
+}
+
+// TestAPI_YesterdayWindow 断言昨日窗口出 24 个小时桶且**不含今天**。
+func TestAPI_YesterdayWindow(t *testing.T) {
+	now := rangeNow()
+	yesterday := now.AddDate(0, 0, -1).Add(3 * time.Hour) // 昨天 20:30
+	ts, srv := newRangeServer(t, now, yesterday)
+	client := authedClient(t, ts, srv)
+
+	data := fetchStats(t, client, ts.URL+"/api/stats?window=yesterday")
+	if data.Window != "yesterday" {
+		t.Fatalf("window 应为 yesterday, got %q", data.Window)
+	}
+	if len(data.Buckets) != 24 {
+		t.Fatalf("昨日应有 24 个小时桶, got %d", len(data.Buckets))
+	}
+	today := now.Format("2006-01-02")
+	yesterdayStr := yesterday.Format("2006-01-02")
+	for _, b := range data.Buckets {
+		if !strings.HasPrefix(b.BucketISO, yesterdayStr) {
+			t.Errorf("桶 %q 不属于昨天（%s）", b.BucketISO, yesterdayStr)
+		}
+		if strings.HasPrefix(b.BucketISO, today) {
+			t.Errorf("昨日窗口不该含今天（%s）的桶: %q", today, b.BucketISO)
+		}
+		if b.IsCurrent {
+			t.Errorf("昨日窗口没有「当前小时」, 桶 %q 不该标 current", b.BucketISO)
+		}
+	}
+	if data.Totals.Input != 100 {
+		t.Errorf("昨日的活动应计入: want 100, got %d", data.Totals.Input)
+	}
+}
+
+// TestAPI_90dWindowStillValid 断言 90d 仍合法（UI 不暴露，但接口保留）。
+func TestAPI_90dWindowStillValid(t *testing.T) {
+	ts, srv := newRangeServer(t, rangeNow(), rangeNow().Add(-2*time.Hour))
+	client := authedClient(t, ts, srv)
+
+	data := fetchStats(t, client, ts.URL+"/api/stats?window=90d")
+	if data.Window != "90d" {
+		t.Fatalf("window 应为 90d, got %q", data.Window)
+	}
+	if len(data.Buckets) != 90 {
+		t.Fatalf("90d 应有 90 个日桶, got %d", len(data.Buckets))
+	}
+}

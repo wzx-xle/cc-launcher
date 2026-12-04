@@ -67,10 +67,14 @@ func CountSessionsInWindow(dbPath string, q Query) (int64, error) {
 	}
 	defer db.Close()
 
+	// 窗口：显式 Since 优先（web 层）；零值走原有推导分支（CLI / 老调用方不变）。
 	since := q.now()
-	if q.Buckets != nil {
+	switch {
+	case !q.Since.IsZero():
+		since = q.Since
+	case q.Buckets != nil:
 		since = oldestBucketStart(since, *q.Buckets)
-	} else {
+	default:
 		since = since.AddDate(0, 0, -7)
 	}
 
@@ -80,6 +84,12 @@ func CountSessionsInWindow(dbPath string, q Query) (int64, error) {
 	// 抄的地方不同步改就会静默对不上（页面上"会话数"与明细行数不一致，
 	// 而且没有任何测试会红：两边各自都有测试，各自都"对"，只是对得不一样）。
 	where += filterClause(q.Filter(), &args)
+	// Until 零值 = 无上界（SQL 一个字不变）；非零才拼上界 —— 自定义区间必须
+	// 把区间外的 session 排除掉，否则"会话数"会比明细行数多。
+	if !q.Until.IsZero() {
+		where += " AND m.captured_at < ?"
+		args = append(args, q.Until.UnixMilli())
+	}
 
 	var n int64
 	err = db.QueryRow(

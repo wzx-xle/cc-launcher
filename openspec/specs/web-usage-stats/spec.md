@@ -89,13 +89,17 @@ Unauthenticated requests MUST be rejected: the dashboard page and its static ass
 
 The endpoint MUST accept these query parameters:
 
-- `window` — one of `24h`, `7d`, `30d`, `90d`; defaults to `7d`. `24h` MUST produce hourly buckets covering the current local day; `7d` / `30d` / `90d` MUST produce daily buckets covering the corresponding number of local calendar days. The window semantics MUST match the existing `ccl stats --day N` semantics exactly.
+- `window` — one of `today`, `yesterday`, `7d`, `30d`, `90d`, `custom`; defaults to `7d`. `today` MUST produce hourly buckets covering the current local day from its midnight up to the present moment. `yesterday` MUST produce hourly buckets covering the previous local day in full. `7d` / `30d` / `90d` MUST produce daily buckets covering the corresponding number of local calendar days ending with the current day. `24h` MUST remain accepted as an alias of `today`. The window semantics of `7d` / `30d` / `90d` MUST match the existing `ccl stats --day N` semantics exactly.
+- `from` — a start date in `YYYY-MM-DD` form, interpreted as a local calendar day. It MUST be supplied when `window` is `custom` and MUST be ignored otherwise.
+- `to` — an end date in `YYYY-MM-DD` form, interpreted as a local calendar day, **inclusive** of that whole day. It MUST be supplied when `window` is `custom` and MUST be ignored otherwise.
 - `project` — an exact filter on the session's **project name**, i.e. the last path segment of the session's working directory. A value that itself contains path separators MUST be reduced to its last segment before matching, so that pasting a full path matches the project the dashboard displays.
 - `provider` — an exact filter on the session's provider.
 - `model` — an exact filter on the session's model.
 - `group` — one of `session`, `project`, `provider`, `model`; defaults to `session`.
 
 An unknown `window` or `group` value MUST be rejected with `400`.
+
+When `window` is `custom`, the endpoint MUST reject with `400` a request whose `from` or `to` is missing, is not a real calendar date in `YYYY-MM-DD` form, names a `from` later than the `to`, names a `to` in the future, or spans more calendar days than the telemetry retention period allows — the interval's `to` MUST NOT be earlier than the earliest day still covered by the retention period. The rejection message MUST state which of these conditions was violated.
 
 The response MUST contain: `window`, `since`, `group_by`, `generated_at`, a `totals` object, a `sessions` array, a `buckets` array, and three share breakdowns (`projects`, `providers` and `models`) each carrying a name, token total, and the token share of the window.
 
@@ -120,6 +124,42 @@ The endpoint MUST open the database read-only and MUST NOT block the daemon's wr
 #### Scenario: the 24 hour window produces hourly buckets
 - **WHEN** a client requests `GET /api/stats?window=24h`
 - **THEN** the response's `buckets` array holds 24 hourly buckets for the current local day
+
+#### Scenario: the today window produces hourly buckets for the current day
+- **WHEN** a client requests `GET /api/stats?window=today`
+- **THEN** the response's `window` is `today` and its `buckets` array holds hourly buckets running from the current local day's midnight up to the present hour
+
+#### Scenario: the yesterday window produces hourly buckets for the previous day
+- **WHEN** a client requests `GET /api/stats?window=yesterday`
+- **THEN** the response's `window` is `yesterday` and its `buckets` array holds 24 hourly buckets covering the previous local day, with no bucket belonging to the current day
+
+#### Scenario: a custom window produces daily buckets covering the requested interval
+- **WHEN** a client requests `GET /api/stats?window=custom&from=2026-06-01&to=2026-06-30`
+- **THEN** the response's `window` is `custom` and its `buckets` array holds one daily bucket for each day from 2026-06-01 through 2026-06-30, with no bucket outside that interval
+
+#### Scenario: a custom window of a single day produces hourly buckets
+- **WHEN** a client requests `GET /api/stats?window=custom&from=2026-06-01&to=2026-06-01`
+- **THEN** the response's `buckets` array holds hourly buckets covering that one local day
+
+#### Scenario: a custom window excludes usage outside the interval
+- **WHEN** a client requests `GET /api/stats?window=custom&from=2026-06-01&to=2026-06-30` and sessions have metric activity both inside and after that interval
+- **THEN** the response's `totals` and `sessions` reflect only the activity inside the interval, and the `buckets` array holds no bucket past 2026-06-30
+
+#### Scenario: a malformed custom window is rejected
+- **WHEN** a client requests `GET /api/stats?window=custom&from=2026-6-1&to=2026-06-30`
+- **THEN** the response status is `400` and the error message names the malformed date
+
+#### Scenario: a custom window with a reversed interval is rejected
+- **WHEN** a client requests `GET /api/stats?window=custom&from=2026-06-30&to=2026-06-01`
+- **THEN** the response status is `400`
+
+#### Scenario: a custom window beyond the retention period is rejected
+- **WHEN** a client requests `GET /api/stats?window=custom` with an interval ending earlier than the earliest day the telemetry retention period still covers
+- **THEN** the response status is `400` and the error message states the retention period limit
+
+#### Scenario: a custom window ending in the future is rejected
+- **WHEN** a client requests `GET /api/stats?window=custom&from=2026-06-01&to=2999-01-01`
+- **THEN** the response status is `400`
 
 #### Scenario: an unknown window is rejected
 - **WHEN** a client requests `GET /api/stats?window=7days`
@@ -186,6 +226,8 @@ The page's assets MUST be embedded in the binary (no network fetch of scripts or
 
 The trend chart MUST show, on hover over a bar, the **complete breakdown of that time bucket** — the input, output, cache-creation and cache-read token counts, the bucket's total token count and its session count — in a single readout. Hovering MUST NOT require the pointer to land on one particular segment of a bar, and MUST NOT require the pointer to land on the bar itself rather than on the column the bar stands in.
 
+The readout MUST lead with the bucket's **total token count**, before the per-type breakdown, because that total is the number the bucket is read for. The readout MUST omit any row whose value is zero, so that a bucket with no cache-creation tokens shows no cache-creation row. A bucket whose every value is zero MUST be reported as such rather than as an empty readout. The readout MUST lay its values out in a column whose values are right-aligned with one another, and whose labels are left-aligned with one another, so that the numbers of consecutive rows line up.
+
 The page MUST NOT display any cost figure. The cost carried by the underlying metrics is derived from official model pricing, which does not apply to the third-party models this tool is used with, so such a figure would be wrong rather than approximate; the page therefore shows no cost anywhere — not as a card, not as a chart series, not as a table column, and not in a hover readout.
 
 The page MUST render a legible empty state when the selected window contains no usage.
@@ -205,6 +247,18 @@ The page MUST render a legible empty state when the selected window contains no 
 #### Scenario: the readout does not depend on which segment is hovered
 - **WHEN** the user hovers a bar at a height where only the cache-read segment is painted
 - **THEN** the readout still shows the input, output and cache-creation counts of that bucket
+
+#### Scenario: the readout leads with the bucket's total token count
+- **WHEN** the user hovers a bar of the trend chart
+- **THEN** the first value row of the readout carries the bucket's total token count, ahead of the per-type breakdown
+
+#### Scenario: the readout omits zero-valued rows
+- **WHEN** the user hovers a bucket whose cache-creation token count is zero
+- **THEN** the readout shows no cache-creation row, while the rows whose values are non-zero remain
+
+#### Scenario: the readout aligns its values in a column
+- **WHEN** the user hovers a bar of the trend chart
+- **THEN** the values of the readout's rows share one right edge, and the labels of those rows share one left edge
 
 #### Scenario: the page renders the session table
 - **WHEN** a client loads the dashboard and sessions exist in the window
@@ -233,6 +287,10 @@ The page MUST render a legible empty state when the selected window contains no 
 ### Requirement: the dashboard supports window switching, filtering and refresh
 The dashboard MUST let the user change the time window, filter by project, by provider and by model, and refresh manually.
 
+The dashboard MUST offer the window presets `today`, `yesterday`, `7d` and `30d`, and MUST additionally let the user pick an arbitrary start and end date. The preset named `90d` MUST NOT be offered as a button, because the arbitrary date range replaces it. The date range inputs MUST allow both the start date and the end date to be chosen, and the end date MUST be the **later** of the two.
+
+Choosing a date range MUST replace the preset selection, and choosing a preset MUST clear the date range, so that exactly one window is ever in effect.
+
 The dashboard MUST NOT poll for data on a timer. A data request MUST be issued when the user changes the window, applies a filter, clicks the refresh button, or brings the usage view back into view. When a filter or window changes, any in-flight data request MUST be cancelled so that a stale response cannot overwrite the newly selected view.
 
 Each filter input MUST be clearable. A control MUST be offered that empties the input, drops that filter from the next request, and re-renders the view; the control MUST be absent while the input holds no value.
@@ -244,6 +302,30 @@ The refresh button MUST report the generation time of the data it currently disp
 #### Scenario: changing the window reloads the data
 - **WHEN** the user selects the `30d` window in the dashboard
 - **THEN** the page re-requests the data with `window=30d` and re-renders the charts, the cards and the table
+
+#### Scenario: the window presets cover today, yesterday, 7 days and 30 days
+- **WHEN** the dashboard is rendered
+- **THEN** the page offers a preset for today, a preset for yesterday, a preset for 7 days and a preset for 30 days
+
+#### Scenario: the page offers no 90-day preset
+- **WHEN** the dashboard is rendered
+- **THEN** no preset button for 90 days is present
+
+#### Scenario: selecting a date range requests that interval
+- **WHEN** the user picks a start date and an end date in the dashboard
+- **THEN** the page re-requests the data with `window=custom` carrying both dates, and re-renders the charts, the cards and the table
+
+#### Scenario: choosing a date range replaces the preset selection
+- **WHEN** the user picks a start date and an end date
+- **THEN** no preset is marked as selected
+
+#### Scenario: choosing a preset clears the date range
+- **WHEN** the user picks a start date and an end date and then selects a preset
+- **THEN** the date inputs are empty and the next request carries the preset's window and no date range
+
+#### Scenario: the date range inputs are bounded by the retention period
+- **WHEN** the dashboard is rendered
+- **THEN** the date inputs refuse a start or end date outside the range the telemetry retention period still covers, and refuse an end date in the future
 
 #### Scenario: the project filter is applied
 - **WHEN** the user types a project filter value and applies it

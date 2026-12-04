@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"os"
@@ -349,28 +350,116 @@ type apiShare struct {
 // started without ccl"）。
 const unknownLabel = "未知"
 
+// retentionDays 是遥测数据的保留期（天）。
+//
+// **必须与 cmd/cc-launcher/serve.go 的 retentionDays 保持一致**：daemon 每天清理
+// 早于 now - retentionDays×24h 的数据，自定义区间超出保留期的前半段本就没有
+// 数据（选了也是空壳）。cmd 包不能被 internal/web 反向依赖，所以两边各存一份。
+const retentionDays = 90
+
 // windowSpec 是一个窗口的语义定义。
+//
+// 自 usage-custom-range-tooltip 起不再有 days / hourly：web 层直接算显式区间
+// 三元组 (since, until, kind)（见 resolveWindow），不再借 stats.Query.Buckets
+// 那条"从今天往回推 N 天"的中间量 —— 「昨日」这种不是"今天往回推"的口径也
+// 才好自然表达。CLI 的 `--day N` 仍走 Buckets 路径，不受影响。
 type windowSpec struct {
-	label  string // "24h" / "7d" / ...
-	days   int    // 对应 --day N 的 N
-	hourly bool   // true = hourly 桶（24h 窗口）
+	label string // 响应里的 window 字段；24h 与 today 同窗口，但各自保留原值
+	from  string // "YYYY-MM-DD"，仅 custom 非空
+	to    string // "YYYY-MM-DD"（**含**端点），仅 custom 非空
 }
 
 // parseWindow 解析 window 参数；未知值返回 ok=false（→ 400）。
+//
+// `24h` 保留为 `today` 的同窗口别名（/api/stats 是对外接口，老消费者可能还在
+// 用）；`90d` 同样保留合法（等价于整个保留期），只是 UI 不再暴露按钮。
 func parseWindow(v string) (windowSpec, bool) {
 	switch v {
 	case "":
-		return windowSpec{label: "7d", days: 7}, true
-	case "24h":
-		return windowSpec{label: "24h", days: 1, hourly: true}, true
-	case "7d":
-		return windowSpec{label: "7d", days: 7}, true
-	case "30d":
-		return windowSpec{label: "30d", days: 30}, true
-	case "90d":
-		return windowSpec{label: "90d", days: 90}, true
+		return windowSpec{label: "7d"}, true
+	case "24h", "today", "yesterday", "7d", "30d", "90d", "custom":
+		return windowSpec{label: v}, true
 	}
 	return windowSpec{}, false
+}
+
+// resolveWindow 把窗口解析成显式区间三元组 (since, until, kind)。
+//
+// 区间一律是**半开**的 `[since, until)`。预设窗口的 until 取**当天 24:00** 而
+// 不是 now，三条理由：
+//   - spec 要求 7d/30d/90d 的语义与 `ccl stats --day N` **完全一致**，而 CLI
+//     没有上界；until=now 会把 captured_at 略晚于请求时刻的行（时钟漂移 /
+//     未来时间戳的 metric）悄悄剔掉
+//   - 「今日」因此天然出 24 个小时桶（0..23），含 now 的那个桶仍标 isCurrent
+//   - 避免"数据与请求落在同一毫秒"时被 `captured_at < now` 误排除的边界抖动
+//
+// custom 的 `to` 对用户是**含**端点的日期 → until = to + 1 天 00:00。
+func resolveWindow(win windowSpec, now time.Time) (since, until time.Time, kind string, err error) {
+	loc := now.Location()
+	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc)
+	tomorrow := today.AddDate(0, 0, 1)
+
+	switch win.label {
+	case "24h", "today":
+		return today, tomorrow, "hour", nil
+	case "yesterday":
+		return today.AddDate(0, 0, -1), today, "hour", nil
+	case "7d":
+		return today.AddDate(0, 0, -6), tomorrow, "day", nil
+	case "30d":
+		return today.AddDate(0, 0, -29), tomorrow, "day", nil
+	case "90d":
+		// 保留期 90 天 → 区间含首尾两天，最早一天 = 今天 - 89 天。
+		return today.AddDate(0, 0, -(retentionDays - 1)), tomorrow, "day", nil
+	case "custom":
+		from, to, err := parseCustomRange(win.from, win.to, now)
+		if err != nil {
+			return time.Time{}, time.Time{}, "", err
+		}
+		// 跨度 1 天 → 小时桶（单日区间要看小时分布）；多日 → 日桶。
+		kind = "day"
+		if from.Equal(to) {
+			kind = "hour"
+		}
+		return from, to.AddDate(0, 0, 1), kind, nil
+	}
+	return time.Time{}, time.Time{}, "", fmt.Errorf("unknown window: %s", win.label)
+}
+
+// parseCustomRange 解析并校验自定义区间的 from / to（本地日历日，to 含端点）。
+//
+// 五种拒绝情形，错误信息都点明是哪一条（design §D5）：
+// 缺参 / 格式非法（含 2026-02-30 这种不存在的日期）/ 起止颠倒 / to 在未来 /
+// 区间超出保留期（to 早于"今天 - 89 天"）。
+//
+// 前端也做一遍同样的校验（为即时提示），但**后端校验才是契约边界**。
+func parseCustomRange(fromStr, toStr string, now time.Time) (from, to time.Time, err error) {
+	if fromStr == "" || toStr == "" {
+		return time.Time{}, time.Time{}, fmt.Errorf("window=custom 需要同时给 from 和 to（YYYY-MM-DD）")
+	}
+	loc := now.Location()
+	from, err = time.ParseInLocation("2006-01-02", fromStr, loc)
+	if err != nil {
+		return time.Time{}, time.Time{}, fmt.Errorf("from 不是合法的 YYYY-MM-DD 日期: %q", fromStr)
+	}
+	to, err = time.ParseInLocation("2006-01-02", toStr, loc)
+	if err != nil {
+		return time.Time{}, time.Time{}, fmt.Errorf("to 不是合法的 YYYY-MM-DD 日期: %q", toStr)
+	}
+	if from.After(to) {
+		return time.Time{}, time.Time{}, fmt.Errorf("from（%s）晚于 to（%s），区间起止颠倒", fromStr, toStr)
+	}
+	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc)
+	if to.After(today) {
+		return time.Time{}, time.Time{}, fmt.Errorf("to（%s）在未来（今天是 %s）", toStr, today.Format("2006-01-02"))
+	}
+	earliest := today.AddDate(0, 0, -(retentionDays - 1))
+	if to.Before(earliest) {
+		return time.Time{}, time.Time{}, fmt.Errorf(
+			"to（%s）早于保留期覆盖的最早一天（%s）—— 遥测数据只保留 %d 天",
+			toStr, earliest.Format("2006-01-02"), retentionDays)
+	}
+	return from, to, nil
 }
 
 // parseGroup 解析 group 参数；未知值返回 ok=false（→ 400）。
@@ -403,16 +492,32 @@ func (s *Server) handleAPIStats(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	filter := stats.Query{
-		Project:  q.Get("project"),
-		Provider: q.Get("provider"),
-		Model:    q.Get("model"),
+	// from / to 只在 custom 下有意义，其它窗口一律忽略（spec 明写 MUST be ignored）。
+	if win.label == "custom" {
+		win.from, win.to = q.Get("from"), q.Get("to")
 	}
-	days := win.days
+	since, until, kind, err := resolveWindow(win, s.now())
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	// 显式区间三元组写进 Query（不再走 Buckets 路径）：main / 占比 / 会话计数
+	// 四次查询**共用同一窗口**，否则数字对不上。
+	filter := stats.Query{
+		Project:    q.Get("project"),
+		Provider:   q.Get("provider"),
+		Model:      q.Get("model"),
+		Since:      since,
+		Until:      until,
+		BucketKind: kind,
+		// 时钟与 resolveWindow 用同一个 now —— 否则"窗口的今天"按 s.now() 算、
+		// 桶骨架的 isCurrent 按 time.Now() 算，两者在跨午夜/测试注入时会错位。
+		Clock: s.opts.Now,
+	}
 
 	// 主查询：用户选的 group + 桶聚合
 	main := filter
-	main.Buckets = &days
 	switch group {
 	case "project":
 		main.ByProject = true
@@ -422,14 +527,11 @@ func (s *Server) handleAPIStats(w http.ResponseWriter, r *http.Request) {
 		main.ByModel = true
 	}
 
-	// 占比用的两次分组查询：与主查询**同窗口同过滤**（Buckets 同样设上，
-	// QueryStats 据此把 detail 起点对齐到最旧桶那天的午夜）。
+	// 占比用的两次分组查询：与主查询**同窗口同过滤**。
 	byProject := filter
-	byProject.Buckets = &days
 	byProject.ByProject = true
 
 	byModel := filter
-	byModel.Buckets = &days
 	byModel.ByModel = true
 
 	mainRes, err := stats.QueryStats(s.opts.DBPath, main)
@@ -460,7 +562,6 @@ func (s *Server) handleAPIStats(w http.ResponseWriter, r *http.Request) {
 	providerRows := mainRes.Sessions
 	if group == "project" || group == "model" {
 		byProvider := filter
-		byProvider.Buckets = &days
 		byProvider.ByProvider = true
 		providerRes, err := stats.QueryStats(s.opts.DBPath, byProvider)
 		if err != nil {
@@ -472,10 +573,8 @@ func (s *Server) handleAPIStats(w http.ResponseWriter, r *http.Request) {
 
 	// 会话数：**不能**用 len(mainRes.Sessions)——分组查询下那是"分组数"
 	//（group=provider 时是 provider 个数），不是会话数。单独数一次窗口内
-	// 有活动的 session（口径与 detail 行一致；Buckets 同样设上 → 窗口起点
-	// 与主查询对齐）。
+	// 有活动的 session（口径与 detail 行一致；窗口与主查询同一份 Since/Until）。
 	countQ := filter
-	countQ.Buckets = &days
 	sessionCount, err := stats.CountSessionsInWindow(s.opts.DBPath, countQ)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
@@ -495,7 +594,7 @@ func (s *Server) handleAPIStats(w http.ResponseWriter, r *http.Request) {
 			Sessions:      int(sessionCount),
 		},
 		Sessions:  toAPISessions(mainRes.Sessions),
-		Buckets:   toAPIBuckets(mainRes.BucketRows, win),
+		Buckets:   toAPIBuckets(mainRes.BucketRows, kind),
 		Projects:  sharesFrom(projRes.Sessions, "project", mainRes.Totals),
 		Providers: sharesFrom(providerRows, "provider", mainRes.Totals),
 		Models:    sharesFrom(modelRes.Sessions, "model", mainRes.Totals),
@@ -558,9 +657,10 @@ func orUnknown(s string) string {
 
 // toAPIBuckets 把桶行转成 web DTO。
 //
-// 24h 窗口补齐到 24 个 hourly 槽：CLI 的 `--day 1` 只给出"到当前小时"为止
-// 的桶（0..currentHour），看板要画完整的一天，未来的槽补零。
-func toAPIBuckets(rows []stats.BucketRow, win windowSpec) []apiBucket {
+// 小时桶（kind == "hour"）补齐到 24 个槽：看板要画完整的一天，未来的槽补零。
+// 自 usage-custom-range-tooltip 起「今日」窗口的 until 是当天 24:00，骨架本身就
+// 出满 24 桶，这里的补齐退化成安全网（历史区间同样已满 24 桶）。
+func toAPIBuckets(rows []stats.BucketRow, kind string) []apiBucket {
 	out := make([]apiBucket, 0, len(rows))
 	for _, r := range rows {
 		out = append(out, apiBucket{
@@ -574,7 +674,7 @@ func toAPIBuckets(rows []stats.BucketRow, win windowSpec) []apiBucket {
 			CacheRead:     r.CacheRead,
 		})
 	}
-	if win.hourly {
+	if kind == "hour" {
 		out = padHourlyBuckets(out)
 	}
 	return out

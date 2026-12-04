@@ -373,26 +373,49 @@ test('用量趋势：单轴堆叠柱（没有 cost 线、没有右轴）', async
 test('用量趋势：悬停柱子给出该桶的全部明细（不必精确落到某一段）', async () => {
   resetErrors();
   await gotoView('usage');
+  await page.click('.preset[data-window="7d"]');
+  await page.waitForTimeout(800);
   await ensureChartVisible();
 
-  const bars = page.locator('#trend .bar .hit');
-  const n = await bars.count();
-  assert.ok(n > 0, '趋势图没有柱子');
+  /* 从 API 拿桶数据，挑一个**有量**的桶悬停。
+   *
+   * 零值行现在整行不渲染（usage-custom-range-tooltip §D7），所以不能再断言
+   * "六个名字全在" —— 合成种子的 cache_creation 恒为 0，「缓存写入」行本来就
+   * 该缺席；空桶更是只剩一行「无用量」。 */
+  const stats = await getJSON('/api/stats?window=7d');
+  const buckets = stats.buckets || [];
+  const total = (b) => (b.input || 0) + (b.output || 0) + (b.cache_creation || 0) + (b.cache_read || 0);
+  /* 挑**总量最大**的桶：它必然有大数（能验进位写法），且四个分项里非零的最多 */
+  let idx = -1;
+  let maxTok = 0;
+  buckets.forEach((b, i) => { if (total(b) > maxTok) { maxTok = total(b); idx = i; } });
+  assert.ok(idx >= 0, '合成数据里找不到有量的桶：' + JSON.stringify(buckets.map((b) => b.label)));
 
-  /* 悬停**最后一根**柱子（最新的那个桶）—— 合成数据里今天一定有量，
-     而窗口最老的那几根是空的（悬停空桶看不出数值格式）。
-     位置取中段：那里通常只有"缓存读取"一段，
+  const bars = page.locator('#trend .bar .hit');
+  const box = await bars.nth(idx).boundingBox();
+  /* 位置取柱子中段：那里通常只有"缓存读取"一段，
      旧的段级 tooltip 在这里只会给出"缓存读取"一个数。 */
-  const box = await bars.nth(n - 1).boundingBox();
   await page.mouse.move(box.x + box.width / 2, box.y + box.height * 0.5);
   await page.waitForTimeout(300);
 
   const tip = page.locator('#tooltip');
   assert.equal(await tip.getAttribute('hidden'), null, '悬停柱子没出 tooltip');
   const txt = await tip.innerText();
-  for (const want of ['输入', '输出', '缓存写入', '缓存读取', '总词元', '会话数']) {
-    assert.ok(txt.includes(want), 'tooltip 缺「' + want + '」：' + txt);
+
+  /* 期望行名**由 API 数据推出来**（总词元置顶 → 非零分项 → 会话数），
+     逐行比对：既验"全部明细都在"，也验"零值行整行不渲染"。 */
+  const expected = ['总词元'];
+  for (const [key, label] of [['input', '输入'], ['output', '输出'],
+    ['cache_creation', '缓存写入'], ['cache_read', '缓存读取']]) {
+    if ((buckets[idx][key] || 0) > 0) { expected.push(label); }
   }
+  if ((buckets[idx].sessions || 0) > 0) { expected.push('会话数'); }
+  const names = await page.$$eval('#tooltip .tt-row .tt-name', (els) => els.map((e) => e.textContent.trim()));
+  assert.deepEqual(names, expected, '气泡行应与该桶的非零分项一一对应');
+
+  /* 种子数据的 cache_creation 恒为 0 → 该行必须**整行不渲染** */
+  assert.ok(!txt.includes('缓存写入'), '零值行（缓存写入）不该渲染：' + txt);
+
   /* cost 已整体删除：tooltip 里也不该有任何成本数字 */
   assert.ok(!txt.includes('cost') && !txt.includes('$'), 'tooltip 里不该有 cost：' + txt);
 
@@ -945,4 +968,236 @@ test('会话视图：阈值删除先向服务端预演，确认框报的就是�
   assert.ok(!gone.sessions.some((s) => s.id === id), '老会话还在列表里');
 
   assertNoErrors('阈值删除（预演 → 确认 → 删除）');
+});
+
+/* ------------------------------------------------------------------------ */
+/* 气泡排版（usage-custom-range-tooltip §D6/D7）                              */
+/* ------------------------------------------------------------------------ */
+
+/* dayOffset 返回相对浏览器本地"今天"偏移 n 天的 YYYY-MM-DD。
+ *
+ * 用**页面里**的 Date 而不是 Node 侧 —— 前端校验与 min/max 属性都按浏览器的
+ * 本地时区算，测试必须跟它同源。 */
+async function dayOffset(n) {
+  return await page.evaluate((off) => {
+    const p = (x) => (x < 10 ? '0' : '') + x;
+    const d = new Date();
+    d.setDate(d.getDate() + off);
+    return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
+  }, n);
+}
+
+/* hoverBucket 悬停第 idx 根柱子并等气泡出来。 */
+async function hoverBucket(idx) {
+  const bars = page.locator('#trend .bar .hit');
+  const box = await bars.nth(idx).boundingBox();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height * 0.5);
+  await page.waitForTimeout(300);
+}
+
+test('用量气泡：总词元置顶并加粗、零值行不渲染、数值右对齐名称左对齐', async () => {
+  resetErrors();
+  await gotoView('usage');
+  await page.click('.preset[data-window="7d"]');
+  await page.waitForTimeout(800);
+  await ensureChartVisible();
+
+  const stats = await getJSON('/api/stats?window=7d');
+  const buckets = stats.buckets || [];
+  const idx = buckets.findIndex((b) => (b.input + b.output + b.cache_creation + b.cache_read) > 0);
+  assert.ok(idx >= 0, '找不到有量的桶');
+  await hoverBucket(idx);
+
+  const rows = page.locator('#tooltip .tt-row');
+  const n = await rows.count();
+  assert.ok(n >= 2, '气泡行数太少：' + n);
+
+  /* 首行必须是总词元（它是这一桶的主数），且加粗 */
+  assert.equal((await rows.nth(0).locator('.tt-name').textContent()).trim(), '总词元',
+    '首行应是总词元');
+  const weight = await rows.nth(0).locator('.tt-val').evaluate((el) => getComputedStyle(el).fontWeight);
+  assert.ok(Number(weight) >= 700, '总词元应加粗（font-weight >= 700），实测 ' + weight);
+
+  /* 零值行整行不渲染：任何一行的数值都不是 "0" */
+  const rights = [];
+  const lefts = [];
+  for (let i = 0; i < n; i++) {
+    const val = (await rows.nth(i).locator('.tt-val').textContent()).trim();
+    assert.notEqual(val, '0', '第 ' + i + ' 行是零值行，不该渲染');
+    const vb = await rows.nth(i).locator('.tt-val').boundingBox();
+    const nb = await rows.nth(i).locator('.tt-name').boundingBox();
+    rights.push(vb.x + vb.width);
+    lefts.push(nb.x);
+  }
+
+  /* 列对齐：数值右边缘一条竖线、名称左边缘一条竖线。
+     断言用 < 1px 而不是相等 —— 不同渲染引擎有亚像素差异。 */
+  const spread = (a) => Math.max(...a) - Math.min(...a);
+  assert.ok(spread(rights) < 1, '数值右边缘没对齐：' + rights.join(','));
+  assert.ok(spread(lefts) < 1, '名称左边缘没对齐：' + lefts.join(','));
+  assertNoErrors('气泡排版');
+});
+
+test('用量气泡：占比图的气泡（共用 showTip）也是三列对齐', async () => {
+  resetErrors();
+  await gotoView('usage');
+  await page.click('.preset[data-window="7d"]');
+  await page.waitForTimeout(800);
+
+  const hits = page.locator('#share-project .hit');
+  assert.ok((await hits.count()) > 0, '占比图没有可悬停的行');
+  const box = await hits.nth(0).boundingBox();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.waitForTimeout(300);
+
+  const rows = page.locator('#tooltip .tt-row');
+  const n = await rows.count();
+  assert.equal(n, 2, '占比气泡应有两行（词元 / 词元占比），实测 ' + n);
+
+  const rights = [];
+  const lefts = [];
+  for (let i = 0; i < n; i++) {
+    const vb = await rows.nth(i).locator('.tt-val').boundingBox();
+    const nb = await rows.nth(i).locator('.tt-name').boundingBox();
+    rights.push(vb.x + vb.width);
+    lefts.push(nb.x);
+  }
+  const spread = (a) => Math.max(...a) - Math.min(...a);
+  assert.ok(spread(rights) < 1, '占比气泡数值右边缘没对齐：' + rights.join(','));
+  assert.ok(spread(lefts) < 1, '占比气泡名称左边缘没对齐：' + lefts.join(','));
+  assertNoErrors('占比气泡');
+});
+
+test('用量气泡：整桶全 0 时退化成一行「无用量」', async () => {
+  resetErrors();
+  await gotoView('usage');
+  /* 「今日」窗口有 24 个小时桶，绝大多数是空的 —— 空桶正是占位行的场景 */
+  await page.click('.preset[data-window="today"]');
+  await page.waitForTimeout(800);
+  await ensureChartVisible();
+
+  const stats = await getJSON('/api/stats?window=today');
+  const buckets = stats.buckets || [];
+  const idx = buckets.findIndex((b) =>
+    (b.input + b.output + b.cache_creation + b.cache_read) === 0 && (b.sessions || 0) === 0);
+  assert.ok(idx >= 0, '今日窗口里找不到全 0 的桶：' + JSON.stringify(buckets.map((b) => b.bucket_iso)));
+  await hoverBucket(idx);
+
+  assert.equal(await page.locator('#tooltip .tt-row').count(), 0, '全 0 桶不该有明细行');
+  const emptyText = (await page.locator('#tooltip .tt-empty').textContent() || '').trim();
+  assert.equal(emptyText, '无用量', '全 0 桶应显示「无用量」占位');
+  assertNoErrors('空桶占位');
+});
+
+/* ------------------------------------------------------------------------ */
+/* 窗口控件：预设集合 + 自定义日期区间                                         */
+/* ------------------------------------------------------------------------ */
+
+test('用量窗口：预设是今日/昨日/7 天/30 天，没有 90 天；日期框受保留期约束', async () => {
+  resetErrors();
+  await gotoView('usage');
+
+  const wins = await page.$$eval('.preset', (bs) => bs.map((b) => b.dataset.window));
+  assert.deepEqual(wins, ['today', 'yesterday', '7d', '30d'], '预设集合不对：' + wins.join(','));
+  const labels = await page.$$eval('.preset', (bs) => bs.map((b) => b.textContent.trim()));
+  assert.deepEqual(labels, ['今日', '昨日', '7 天', '30 天'], '预设文案不对：' + labels.join(','));
+
+  /* 日期框的 min / max：保留期 90 天（含首尾 → 最早今天-89）、最晚今天 */
+  const today = await dayOffset(0);
+  const earliest = await dayOffset(-89);
+  for (const id of ['#f-from', '#f-to']) {
+    assert.equal(await page.getAttribute(id, 'min'), earliest, id + ' 的 min 应为今天-89 天');
+    assert.equal(await page.getAttribute(id, 'max'), today, id + ' 的 max 应为今天');
+  }
+  assertNoErrors('窗口控件');
+});
+
+test('用量窗口：选日期区间 → 发 window=custom&from&to 且预设全部取消；点预设 → 日期清空', async () => {
+  resetErrors();
+  await gotoView('usage');
+  await page.click('.preset[data-window="7d"]');
+  await page.waitForTimeout(800);
+
+  const reqs = [];
+  const onReq = (r) => { if (r.url().includes('/api/stats')) { reqs.push(r.url()); } };
+  page.on('request', onReq);
+
+  /* 区间取"今天-3 ~ 今天-1"：两个日期都严格在过去，容器时区与浏览器时区
+     不一致时也不会撞上后端"终点在未来"的 400。 */
+  const from = await dayOffset(-3);
+  const to = await dayOffset(-1);
+  await page.fill('#f-from', from);
+  await page.waitForTimeout(500);
+  await page.fill('#f-to', to);
+  await page.waitForTimeout(900);   /* 等 350ms 防抖 + 请求 */
+  page.off('request', onReq);
+
+  const custom = reqs.filter((u) => u.includes('window=custom'));
+  assert.ok(custom.length > 0, '该发出 window=custom 的请求：' + reqs.join(' | '));
+  const last = custom[custom.length - 1];
+  assert.ok(last.includes('from=' + from), '请求应带 from=' + from + '：' + last);
+  assert.ok(last.includes('to=' + to), '请求应带 to=' + to + '：' + last);
+
+  /* 选了区间 → 没有任何预设处于按下态 */
+  const pressed = await page.$$eval('.preset', (bs) =>
+    bs.filter((b) => b.getAttribute('aria-pressed') === 'true').map((b) => b.dataset.window));
+  assert.deepEqual(pressed, [], '选区间后不该有预设在按下态：' + pressed.join(','));
+
+  /* 图表确实按新区间重画了（桶数与区间天数一致） */
+  await ensureChartVisible();
+  const barCount = await page.locator('#trend .bar .hit').count();
+  assert.equal(barCount, 3, '3 天区间应画 3 根柱，实测 ' + barCount);
+
+  /* 点预设 → 日期框清空、请求回到预设窗口、不再带 from/to */
+  reqs.length = 0;
+  page.on('request', onReq);
+  await page.click('.preset[data-window="7d"]');
+  await page.waitForTimeout(900);
+  page.off('request', onReq);
+
+  assert.equal(await page.inputValue('#f-from'), '', '点预设后起始日期应清空');
+  assert.equal(await page.inputValue('#f-to'), '', '点预设后结束日期应清空');
+  const back = reqs.filter((u) => u.includes('/api/stats'));
+  assert.ok(back.length > 0, '点预设应重新取数');
+  assert.ok(back[back.length - 1].includes('window=7d'), '应回到 window=7d：' + back.join(' | '));
+  assert.ok(!back[back.length - 1].includes('from='), '预设请求不该带 from');
+  const pressed2 = await page.$$eval('.preset', (bs) =>
+    bs.filter((b) => b.getAttribute('aria-pressed') === 'true').map((b) => b.dataset.window));
+  assert.deepEqual(pressed2, ['7d'], '7d 应回到按下态：' + pressed2.join(','));
+
+  assertNoErrors('日期区间切换');
+});
+
+test('用量窗口：区间不合法时不发请求并就地提示', async () => {
+  resetErrors();
+  await gotoView('usage');
+  await page.click('.preset[data-window="7d"]');
+  await page.waitForTimeout(800);
+
+  const reqs = [];
+  const onReq = (r) => { if (r.url().includes('/api/stats')) { reqs.push(r.url()); } };
+  page.on('request', onReq);
+
+  /* 起止颠倒（两个日期都在 min/max 内，只触发前端自己的校验） */
+  await page.fill('#f-from', await dayOffset(-1));
+  await page.waitForTimeout(500);
+  await page.fill('#f-to', await dayOffset(-3));
+  await page.waitForTimeout(900);
+  page.off('request', onReq);
+
+  assert.equal(reqs.length, 0, '区间不合法时不该发请求：' + reqs.join(' | '));
+  const msg = page.locator('#range-msg');
+  assert.ok(await msg.isVisible(), '应就地给出提示');
+  assert.ok(((await msg.textContent()) || '').includes('起始'), '提示应说明是起始晚于结束：' + (await msg.textContent()));
+
+  /* 改对之后 → 提示消失、请求发出 */
+  reqs.length = 0;
+  page.on('request', onReq);
+  await page.fill('#f-to', await dayOffset(-1));
+  await page.waitForTimeout(900);
+  page.off('request', onReq);
+
+  assert.ok(!(await msg.isVisible()), '区间合法后提示应消失');
+  assert.ok(reqs.filter((u) => u.includes('window=custom')).length > 0, '改对后应发出 custom 请求');
+  assertNoErrors('区间校验');
 });

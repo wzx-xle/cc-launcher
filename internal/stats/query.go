@@ -24,7 +24,7 @@ var ErrNoDatabase = errors.New("telemetry db 不存在")
 
 // Query 是 ccl stats 的查询参数。
 //
-// 决策（stats-time-buckets §D4 + §D10）：
+// 决策（stats-time-buckets §D4 + §D10 + usage-custom-range-tooltip §D1）：
 //   - 砍掉 Since time.Time（由 `--day` 派生 detail 起点,避免 detail/summary 窗口割裂）
 //   - Buckets *int：nil = 不启用桶聚合（向后兼容,旧 ccl stats 字节级一致 JSON）;
 //     非 nil → 启用,*Buckets 即 N;kind 推导规则:N==1 → "hour",else → "day"
@@ -34,8 +34,17 @@ var ErrNoDatabase = errors.New("telemetry db 不存在")
 //     accepts an optional clock"）。Query 不进 JSON 输出（Result 只用 Sessions /
 //     Totals / BucketRows / BucketTotals 等具体字段,无 Query 反序列化需求）,
 //     所以不加 json tag。
+//   - Since / Until / BucketKind（usage-custom-range-tooltip）：显式区间三元组,
+//     给 web 层的「今日 / 昨日 / 自定义区间」用。**零值语义各自明确**，既有调用方
+//     零改动、CLI 路径逐字不变：
+//     Since 零值 = 按 Buckets 推导；Until 零值 = **无上界**（不是 now —— 现路径的
+//     SQL 只有 >=，把零值解释成 now 等于给 CLI 悄悄加上界）；BucketKind 空 = 按旧
+//     规则推导。任一非零即启用桶聚合（web 不再走 Buckets 路径）。
 type Query struct {
 	Buckets    *int             // nil = 不启用桶聚合;非 nil = 启用,N ∈ [1,90]
+	Since      time.Time        // 窗口下界（含）;零值 = 按 Buckets 推导
+	Until      time.Time        // 窗口上界（不含）;零值 = 无上界
+	BucketKind string           // "hour" / "day";空 = 按旧规则推导（Buckets==1 → hour）
 	ByProvider bool             // 按 provider 聚合
 	ByProject  bool             // 按 project 聚合
 	ByModel    bool             // 按 model 聚合（web-usage-stats-ui §D8）
@@ -215,12 +224,19 @@ func QueryStats(dbPath string, q Query) (*Result, error) {
 	// 时间源走 q.now()(Query.Clock 注入或 fallback time.Now),让 smoke test
 	// 能与 collector.Store.WithClock 共享同一 mock today(见 spec/stats-query
 	// "stats query accepts an optional clock")。
+	//
+	// 显式 Since（web 层）优先；零值走原有推导分支 —— CLI 路径逐字不变。
 	var since time.Time
-	if q.Buckets != nil {
+	switch {
+	case !q.Since.IsZero():
+		since = q.Since
+	case q.Buckets != nil:
 		since = oldestBucketStart(q.now(), *q.Buckets)
-	} else {
+	default:
 		since = q.now().AddDate(0, 0, -7)
 	}
+	// Until 零值 = **无上界**（不是 now）—— detail SQL 与桶 SQL 都不拼上界条件。
+	until := q.Until
 
 	groupBy := "session"
 	switch {
@@ -234,7 +250,7 @@ func QueryStats(dbPath string, q Query) (*Result, error) {
 		groupBy = "model"
 	}
 
-	sqlStr, args := buildSessionStatsSQL(groupBy, q, since)
+	sqlStr, args := buildSessionStatsSQL(groupBy, q, since, until)
 
 	rows, err := db.Query(sqlStr, args...)
 	if err != nil {
@@ -285,14 +301,23 @@ func QueryStats(dbPath string, q Query) (*Result, error) {
 	})
 	result.Totals = sumSessions(result.Sessions)
 
-	// 桶聚合：q.Buckets != nil 时启用；ErrNoDatabase 整体 return error,其它错误仅 warning
-	if q.Buckets != nil {
-		kind := "day"
-		if *q.Buckets == 1 {
-			kind = "hour"
+	// 桶聚合：q.Buckets != nil 时启用；显式区间（Since/Until/BucketKind 任一非零）也启用
+	// —— web 层不再走 Buckets 路径。ErrNoDatabase 整体 return error,其它错误仅 warning。
+	if q.Buckets != nil || !q.Since.IsZero() || !q.Until.IsZero() || q.BucketKind != "" {
+		kind := q.BucketKind
+		if kind == "" {
+			kind = "day"
+			if q.Buckets != nil && *q.Buckets == 1 {
+				kind = "hour"
+			}
 		}
 		sinceMs := since.UnixMilli()
-		rows2, err := QueryBucketSummary(dbPath, kind, sinceMs, q.Clock, q.Filter())
+		// Until 零值 → untilMs = 0 = 无上界（桶骨架长到今天，SQL 不拼上界条件）。
+		var untilMs int64
+		if !until.IsZero() {
+			untilMs = until.UnixMilli()
+		}
+		rows2, err := QueryBucketSummaryRange(dbPath, kind, sinceMs, untilMs, q.Clock, q.Filter())
 		if err != nil {
 			if errors.Is(err, ErrNoDatabase) {
 				// 与 detail 一致：db 缺失整 func return error(caller 显示 stderr + exit 1)
@@ -329,7 +354,7 @@ func QueryStats(dbPath string, q Query) (*Result, error) {
 //
 // provider / cwd 列来自 ccl 启动时写进 OTEL_RESOURCE_ATTRIBUTES 的 launch 上下文
 // （internal/launchctx）；没走 ccl 启动的会话这两列为空。
-func buildSessionStatsSQL(groupBy string, q Query, since time.Time) (string, []any) {
+func buildSessionStatsSQL(groupBy string, q Query, since, until time.Time) (string, []any) {
 	var groupExpr, groupClause string
 	args := []any{since.UnixMilli()}
 
@@ -361,6 +386,12 @@ func buildSessionStatsSQL(groupBy string, q Query, since time.Time) (string, []a
 	// **筛选条件走共用的 filterClause** —— 明细与桶视图必须同一套语义
 	// （否则表格筛了、趋势图没筛）。
 	where += filterClause(q.Filter(), &args)
+	// until 零值 = 无上界 → SQL 一个字不变（CLI 路径逐字不变）；非零才拼上界。
+	// 参数顺序：since → filter → until，与 ? 出现顺序一致。
+	if !until.IsZero() {
+		where += " AND m.captured_at < ?"
+		args = append(args, until.UnixMilli())
+	}
 
 	sql := fmt.Sprintf(`
 SELECT

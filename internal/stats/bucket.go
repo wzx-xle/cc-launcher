@@ -49,6 +49,10 @@ type BucketRow struct {
 
 // QueryBucketSummary 返回时间桶聚合结果（per hour / per local calendar day）。
 //
+// **签名不变**（stats-query spec 有以本函数为名的场景）：等价于
+// QueryBucketSummaryRange 传 untilMs = 0，即**无上界** —— CLI 的 `ccl stats --day N`
+// 逐字保持原语义（窗口一路长到今天）。
+//
 // 参数：
 //   - dbPath：SQLite 文件路径；不存在 → ErrNoDatabase 包裹
 //   - kind ∈ {"hour", "day"}；其它值 → 报错
@@ -63,17 +67,27 @@ type BucketRow struct {
 //   - daily：(todayStart - sinceMs)/86400000 + 1 行（最旧 → 今天,包含今天）
 //   - 空 db 仍返回完整骨架（零值桶）
 func QueryBucketSummary(dbPath string, kind string, sinceMs int64, nowFn func() time.Time, filter Filter) ([]BucketRow, error) {
+	return QueryBucketSummaryRange(dbPath, kind, sinceMs, 0, nowFn, filter)
+}
+
+// QueryBucketSummaryRange 同 QueryBucketSummary，但带**显式上界**（半开区间
+// `[sinceMs, untilMs)`）—— web 层的「昨日」「自定义区间」需要表达"结束日在过去"
+// 的窗口，而 QueryBucketSummary 只能一路长到今天。
+//
+// untilMs == 0 表示**无上界**：SQL 不拼上界条件（不是拼 `captured_at < 0` 这种
+// 恒假死条件），桶骨架也退回"长到今天"的旧规则。
+func QueryBucketSummaryRange(dbPath string, kind string, sinceMs, untilMs int64, nowFn func() time.Time, filter Filter) ([]BucketRow, error) {
 	now := time.Now()
 	if nowFn != nil {
 		now = nowFn()
 	}
-	return queryBucketSummaryAt(dbPath, kind, sinceMs, now, filter)
+	return queryBucketSummaryAt(dbPath, kind, sinceMs, untilMs, now, filter)
 }
 
-// queryBucketSummaryAt 同 QueryBucketSummary,但显式接受 now（测试用 mock 当前小时）。
+// queryBucketSummaryAt 同 QueryBucketSummaryRange,但显式接受 now（测试用 mock 当前小时）。
 //
 // public-private 拆分:same package 的 _test.go 可访问本函数;非测试代码走 QueryBucketSummary。
-func queryBucketSummaryAt(dbPath string, kind string, sinceMs int64, now time.Time, filter Filter) ([]BucketRow, error) {
+func queryBucketSummaryAt(dbPath string, kind string, sinceMs, untilMs int64, now time.Time, filter Filter) ([]BucketRow, error) {
 	if kind != "hour" && kind != "day" {
 		return nil, fmt.Errorf("桶 kind 非法: %q（仅支持 hour/day）", kind)
 	}
@@ -91,18 +105,18 @@ func queryBucketSummaryAt(dbPath string, kind string, sinceMs int64, now time.Ti
 	defer db.Close()
 
 	// 两条独立 SQL(D1);map merge 阶段保证 bucket key 一致
-	sessionsCount, err := queryBucketSessionsCount(db, kind, sinceMs, filter)
+	sessionsCount, err := queryBucketSessionsCount(db, kind, sinceMs, untilMs, filter)
 	if err != nil {
 		return nil, fmt.Errorf("桶 sessions count 失败: %w", err)
 	}
-	tokensSum, err := queryBucketTokensSum(db, kind, sinceMs, filter)
+	tokensSum, err := queryBucketTokensSum(db, kind, sinceMs, untilMs, filter)
 	if err != nil {
 		return nil, fmt.Errorf("桶 tokens sum 失败: %w", err)
 	}
 
 	// 骨架 + 填充(skeleton 已按时间升序)
 	todayStartMs := startOfDayMillis(now)
-	skeleton := bucketSkeleton(kind, now, todayStartMs, sinceMs)
+	skeleton := bucketSkeleton(kind, now, todayStartMs, sinceMs, untilMs)
 
 	rows := make([]BucketRow, 0, len(skeleton))
 	for _, sk := range skeleton {
@@ -149,12 +163,17 @@ type tokensSumMap map[bucketKey]tokensSum
 //
 // 决策：D1 拒绝"LEFT JOIN + COUNT(DISTINCT)",NULL 行会让计数失真。
 // sessions 一旦写入即持久,collector 重启丢 metric 行不影响 sessions 计数。
-func queryBucketSessionsCount(db *sql.DB, kind string, sinceMs int64, filter Filter) (sessionsCountMap, error) {
+func queryBucketSessionsCount(db *sql.DB, kind string, sinceMs, untilMs int64, filter Filter) (sessionsCountMap, error) {
 	bucketExpr := bucketStrftimeExpr(kind, "s.started_at")
 	// **筛选条件与明细路径共用 filterClause**：桶与明细的过滤语义必须一致，
 	// 否则"表格筛了、趋势图没筛"（桶原本只按时间过滤就是这个毛病）。
 	args := []any{sinceMs}
 	where := "WHERE s.started_at >= ?" + filterClause(filter, &args)
+	// untilMs == 0 = 无上界（CLI 路径 SQL 一个字不变）；非 0 才拼上界条件。
+	if untilMs != 0 {
+		where += " AND s.started_at < ?"
+		args = append(args, untilMs)
+	}
 	sqlStr := fmt.Sprintf(`
 SELECT %s AS bucket, COUNT(*) AS sessions
 FROM sessions s
@@ -191,12 +210,17 @@ GROUP BY bucket
 // 注意与 queryBucketSessionsCount 的区别：sessions 计数仍按 s.started_at 归桶
 // （"该时段开始了多少个 session"），与词元桶（"该时段消耗了多少词元"）
 // 是两个独立的量，各自语义正确，不可混为一谈。
-func queryBucketTokensSum(db *sql.DB, kind string, sinceMs int64, filter Filter) (tokensSumMap, error) {
+func queryBucketTokensSum(db *sql.DB, kind string, sinceMs, untilMs int64, filter Filter) (tokensSumMap, error) {
 	const tsCol = "m.captured_at"
 	bucketExpr := bucketStrftimeExpr(kind, tsCol)
 	// **筛选条件与明细路径共用 filterClause**（见 queryBucketSessionsCount 的注释）。
 	args := []any{sinceMs}
 	where := "WHERE m.captured_at >= ?" + filterClause(filter, &args)
+	// untilMs == 0 = 无上界（CLI 路径 SQL 一个字不变）；非 0 才拼上界条件。
+	if untilMs != 0 {
+		where += " AND m.captured_at < ?"
+		args = append(args, untilMs)
+	}
 	sqlStr := fmt.Sprintf(`
 SELECT %s AS bucket,
     CAST(COALESCE(SUM(CASE WHEN m.name = 'claude_code.token.usage' AND JSON_EXTRACT(m.labels, '$.type') = 'input'          THEN m.value END), 0) AS INTEGER) AS in_tok,
@@ -253,12 +277,19 @@ type bucketSlot struct {
 
 // bucketSkeleton 生成桶骨架（按时间升序）。
 //
+// untilMs == 0（**无上界**，CLI 路径）走旧规则：
 //   - kind="hour":rows = currentHour+1（0..currentHour,partial 当前小时末尾加 "*"）
 //   - kind="day": rows = (todayStart - sinceMs)/86400000 + 1
 //
 // sinceMs 必须对齐到本地时区午夜(由 QueryStats 在调 QueryBucketSummary 前保证,
 // 见 design Decision 6);否则 day count 可能偏 1。本函数不做容错——caller 责任。
-func bucketSkeleton(kind string, now time.Time, todayStartMs int64, sinceMs int64) []bucketSlot {
+//
+// untilMs != 0（web 的「昨日」/ 自定义区间）走 bucketSkeletonRange：区间是真正的
+// 半开区间 `[sinceMs, untilMs)`，**不再一路长到今天**。
+func bucketSkeleton(kind string, now time.Time, todayStartMs int64, sinceMs int64, untilMs int64) []bucketSlot {
+	if untilMs != 0 {
+		return bucketSkeletonRange(kind, now, sinceMs, untilMs)
+	}
 	switch kind {
 	case "hour":
 		currentHour := now.Hour()
@@ -295,6 +326,64 @@ func bucketSkeleton(kind string, now time.Time, todayStartMs int64, sinceMs int6
 				label:     dayStart.Format("01-02"),
 				iso:       dayStart.Format("2006-01-02"),
 				unixMs:    dayStart.UnixMilli(),
+				isCurrent: false,
+			})
+		}
+		return out
+	}
+	return nil
+}
+
+// bucketSkeletonRange 按**半开区间** `[sinceMs, untilMs)` 生成桶骨架（按时间升序）。
+//
+// 末桶由 `until-1ms` 定位（区间是半开的，但最后一刻仍属于某个桶）：
+//   - 日桶：首桶 = since 所在日，末桶 = until-1ms 所在日
+//   - 小时桶：首桶 = since 所在小时的整点，末桶 = until-1ms 所在小时
+//
+// **日桶逐日用 AddDate 推进**，不用 24h 除法 —— 本地时区跨夏令时会让"跨 N 个
+// 日历日"的首末午夜相差 N×24h ± 1h，除法会偏一天（旧实现靠 math.Round 兜这个
+// 偏差，新路径从根上没有偏差）。
+//
+// isCurrent 只给**含 now 的那个小时桶**（今日窗口的最后一个桶）；已经过去的
+// 区间（昨日 / 自定义）没有"当前小时"，全部 false —— "*" 后缀因此也只出现在
+// 今日。日桶与旧规则一致：恒 false。
+func bucketSkeletonRange(kind string, now time.Time, sinceMs, untilMs int64) []bucketSlot {
+	loc := now.Location()
+	since := time.UnixMilli(sinceMs).In(loc)
+	last := time.UnixMilli(untilMs - 1).In(loc)
+
+	switch kind {
+	case "hour":
+		first := time.Date(since.Year(), since.Month(), since.Day(), since.Hour(), 0, 0, 0, loc)
+		lastHour := time.Date(last.Year(), last.Month(), last.Day(), last.Hour(), 0, 0, 0, loc)
+		var out []bucketSlot
+		for h := first; !h.After(lastHour); h = h.Add(time.Hour) {
+			key := h.Format("15:00")
+			isCurrent := !now.Before(h) && now.Before(h.Add(time.Hour))
+			label := key
+			if isCurrent {
+				label = key + "*"
+			}
+			out = append(out, bucketSlot{
+				key:       key,
+				label:     label,
+				iso:       h.Format("2006-01-02T15:04"), // "YYYY-MM-DDTHH:00" 与旧规则同格式
+				unixMs:    h.UnixMilli(),
+				isCurrent: isCurrent,
+			})
+		}
+		return out
+	case "day":
+		first := time.Date(since.Year(), since.Month(), since.Day(), 0, 0, 0, 0, loc)
+		lastDay := time.Date(last.Year(), last.Month(), last.Day(), 0, 0, 0, 0, loc)
+		var out []bucketSlot
+		for d := first; !d.After(lastDay); d = d.AddDate(0, 0, 1) {
+			key := d.Format("2006-01-02")
+			out = append(out, bucketSlot{
+				key:       key,
+				label:     d.Format("01-02"),
+				iso:       key,
+				unixMs:    d.UnixMilli(),
 				isCurrent: false,
 			})
 		}

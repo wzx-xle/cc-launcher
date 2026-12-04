@@ -187,6 +187,39 @@ html, body {
   outline: 2px solid var(--series-1);
   outline-offset: 1px;
 }
+/* 自定义日期区间：两个日期框**不参与**三个文本筛选框的平分（flex: 0 0 auto），
+ * 否则五个控件一起分，文本筛选框会被挤到只剩标签。
+ * 宽度写死 em：原生日期控件的内容宽是确定的，给个确定值，窄屏下也不会撑破筛选行。 */
+.filters .field.date {
+  flex: 0 0 auto;
+  min-width: 0;
+}
+.filters input[type="date"] {
+  font: inherit;
+  font-size: 13px;
+  color: var(--text-primary);
+  background: var(--page);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 4px 8px;
+  width: 9.5em;
+  min-width: 0;
+}
+.filters input[type="date"]:focus-visible {
+  outline: 2px solid var(--series-1);
+  outline-offset: 1px;
+}
+/* 区间不合法时的就地提示：独占一行（flex-basis 100%），不挤筛选框。
+ * 配色沿用已有的错误色（.hint.err 那对），不新造颜色。 */
+.filters .range-msg {
+  flex: 1 1 100%;
+  font-size: 12px;
+  color: #b3261e;
+}
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) .filters .range-msg { color: #f2b8b5; }
+}
+:root[data-theme="dark"] .filters .range-msg { color: #f2b8b5; }
 /* 清空按钮：绝对定位在输入框**内**右侧（框内而不是框外 —— 看着像输入框的一部分） */
 .filters .clear {
   position: absolute;
@@ -405,28 +438,43 @@ tbody tr:last-child td { border-bottom: 0; }
   color: var(--text-secondary);
   margin-bottom: 4px;
 }
+/* 三列网格：色块 | 数值 | 名称。
+ *
+ * 为什么不是 flex：flex 下每行是**独立**的流，没有色块的行（总词元 / 会话数）
+ * 数值会往左缩，与上面几行错开一截。网格里三列宽度对所有行一致 → 数值的
+ * **右边缘**成一条竖线、名称的**左边缘**成一条竖线。
+ *   - 第 1 列 14px：色块（无色块的行留空单元格）
+ *   - 第 2 列 1fr + justify-self:end：数值右对齐
+ *   - 第 3 列 5em + 左对齐：名称固定宽（放得下最长的"缓存写入" 4 汉字 ≈ 4em）；
+ *     自适应的话每行名称起点随内容长度变，还是不对齐 */
 .tooltip .tt-row {
-  display: flex;
+  display: grid;
+  grid-template-columns: 14px 1fr 5em;
+  column-gap: 6px;
   align-items: baseline;
-  gap: 6px;
   white-space: nowrap;
 }
 .tooltip .tt-key {
   width: 14px;
   height: 2px;
   border-radius: 1px;
-  flex: none;
   transform: translateY(-3px);
 }
 .tooltip .tt-val {
+  justify-self: end;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
+/* 总词元：这一桶的主数，加粗以别于分项 */
+.tooltip .tt-row.strong .tt-val { font-weight: 700; }
 .tooltip .tt-name { color: var(--text-secondary); }
+/* 整桶全 0 的占位行 */
+.tooltip .tt-empty { color: var(--text-secondary); }
 
 @media (max-width: 640px) {
   .wrap { padding: 14px 12px 36px; }
   .filters input[type="text"] { width: 7.5em; }
+  .filters input[type="date"] { width: 8.5em; }
   .kpi .value { font-size: 19px; }
 }
 

@@ -33,11 +33,27 @@
         <!-- 筛选行：单行，位于所有内容之上，统一作用于下方全部图表与表格 -->
         <section class="filters" aria-label="筛选">
           <div class="presets" role="group" aria-label="时间窗口">
-            <button type="button" class="preset" data-window="24h" aria-pressed="false">24 小时</button>
+            <button type="button" class="preset" data-window="today" aria-pressed="false">今日</button>
+            <button type="button" class="preset" data-window="yesterday" aria-pressed="false">昨日</button>
             <button type="button" class="preset" data-window="7d" aria-pressed="true">7 天</button>
             <button type="button" class="preset" data-window="30d" aria-pressed="false">30 天</button>
-            <button type="button" class="preset" data-window="90d" aria-pressed="false">90 天</button>
           </div>
+          <!-- 自定义日期区间（取代原来的「90 天」按钮）：起止日**都**可选。
+               选了日期 → 预设全部取消按下态；点预设 → 两个日期框清空。 -->
+          <label class="field date">
+            <span class="field-label">起始</span>
+            <span class="field-box">
+              <input type="date" id="f-from" aria-label="起始日期" autocomplete="off">
+            </span>
+          </label>
+          <label class="field date">
+            <span class="field-label">结束</span>
+            <span class="field-box">
+              <input type="date" id="f-to" aria-label="结束日期" autocomplete="off">
+            </span>
+          </label>
+          <!-- 区间不合法时的就地提示（不发请求） -->
+          <span class="range-msg" id="range-msg" role="status" aria-live="polite" hidden></span>
           <!-- 三个筛选框：平分筛选行的剩余宽度；框内右侧的 × 只在有内容时出现 -->
           <label class="field">
             <span class="field-label">项目</span>

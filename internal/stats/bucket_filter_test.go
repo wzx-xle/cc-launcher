@@ -32,7 +32,7 @@ func bucketByLabel(t *testing.T, rows []BucketRow, label string) BucketRow {
 // s1 = deepseek（15:30 桶），s2 = anthropic（16:30 桶）。
 func TestBucket_FollowsProviderFilter(t *testing.T) {
 	dbPath := setupBucketTestDB(t)
-	rows, err := queryBucketSummaryAt(dbPath, "hour", fixedTodayStartMs(), fixedNow(), Filter{Provider: "deepseek"})
+	rows, err := queryBucketSummaryAt(dbPath, "hour", fixedTodayStartMs(), 0, fixedNow(), Filter{Provider: "deepseek"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,7 +50,7 @@ func TestBucket_FollowsProviderFilter(t *testing.T) {
 // TestBucket_FollowsProjectFilter 断言：桶视图**跟随 project 过滤**。
 func TestBucket_FollowsProjectFilter(t *testing.T) {
 	dbPath := setupBucketTestDB(t)
-	rows, err := queryBucketSummaryAt(dbPath, "hour", fixedTodayStartMs(), fixedNow(), Filter{Project: "proj-b"})
+	rows, err := queryBucketSummaryAt(dbPath, "hour", fixedTodayStartMs(), 0, fixedNow(), Filter{Project: "proj-b"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +65,7 @@ func TestBucket_FollowsProjectFilter(t *testing.T) {
 // TestBucket_FollowsModelFilter 断言：桶视图**跟随 model 过滤**。
 func TestBucket_FollowsModelFilter(t *testing.T) {
 	dbPath := setupBucketTestDB(t)
-	rows, err := queryBucketSummaryAt(dbPath, "hour", fixedTodayStartMs(), fixedNow(), Filter{Model: "claude-opus"})
+	rows, err := queryBucketSummaryAt(dbPath, "hour", fixedTodayStartMs(), 0, fixedNow(), Filter{Model: "claude-opus"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,7 +86,7 @@ func TestBucket_FollowsModelFilter(t *testing.T) {
 func TestBucket_FilterCombinesAndMatchesDetail(t *testing.T) {
 	dbPath := setupBucketTestDB(t)
 	f := Filter{Project: "proj", Provider: "s"} // 两个都命中（子串匹配）
-	rows, err := queryBucketSummaryAt(dbPath, "hour", fixedTodayStartMs(), fixedNow(), f)
+	rows, err := queryBucketSummaryAt(dbPath, "hour", fixedTodayStartMs(), 0, fixedNow(), f)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -30,13 +30,20 @@
   ];
 
   var state = {
-    window: '7d',
+    window: '7d',      /* today / yesterday / 7d / 30d / custom */
+    from: '',          /* 仅 custom：YYYY-MM-DD（含端点的本地日历日） */
+    to: '',
     project: '',
     provider: '',
     model: '',
     trendAsTable: false,
     data: null
   };
+
+  /* 遥测数据的保留期（天）—— 必须与后端一致：
+   * cmd/cc-launcher/serve.go 的 retentionDays 与 internal/web 的 retentionDays。
+   * 区间含首尾两天 → 最早可选日 = 今天 - (RETENTION_DAYS - 1)。 */
+  var RETENTION_DAYS = 90;
 
   var inflight = null;   /* 当前在途请求的 AbortController */
   var resizeTimer = null;
@@ -148,14 +155,19 @@
     tip.textContent = '';
     if (title) { tip.appendChild(el('div', 'tt-title', title)); }
     rows.forEach(function (r) {
-      var line = el('div', 'tt-row');
-      if (r.color) {
-        var key = el('span', 'tt-key');
-        key.style.background = r.color;
-        line.appendChild(key);
+      /* 整桶全 0 的占位行：不走三列网格（它没有"数值"这一列） */
+      if (r.placeholder) {
+        tip.appendChild(el('div', 'tt-empty', r.name));
+        return;
       }
+      var line = el('div', 'tt-row' + (r.strong ? ' strong' : ''));
+      /* 色块单元格**永远存在**（无色块的行留空）—— 三列网格里少一个单元格，
+       * 后面的数值会落到第 1 列，"总词元 / 会话数"两行就与上面几行错开一截。 */
+      var key = el('span', 'tt-key');
+      if (r.color) { key.style.background = r.color; }
+      line.appendChild(key);
       line.appendChild(el('span', 'tt-val', r.value));
-      if (r.name) { line.appendChild(el('span', 'tt-name', r.name)); }
+      line.appendChild(el('span', 'tt-name', r.name || ''));
       tip.appendChild(line);
     });
     tip.hidden = false;
@@ -179,9 +191,80 @@
   /* 取数                                                                 */
   /* ------------------------------------------------------------------ */
 
+  /* ---------------- 自定义日期区间 ---------------- */
+
+  /* dayStr 把 Date 写成**本地**日历日的 YYYY-MM-DD。
+   *
+   * 不能用 toISOString()：那是 UTC，本地时间在东八区的早上 8 点前会差一天
+   * —— 选「今天」结果请求的是昨天。 */
+  function dayStr(d) {
+    var p = function (n) { return (n < 10 ? '0' : '') + n; };
+    return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
+  }
+
+  function todayStr() { return dayStr(new Date()); }
+
+  /* shiftDay 按日历日加减（setDate 自己处理跨月/跨年） */
+  function shiftDay(str, days) {
+    var parts = str.split('-');
+    var d = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
+    d.setDate(d.getDate() + days);
+    return dayStr(d);
+  }
+
+  /* validateRange 返回空串（合法）或就地提示的中文说明。
+   *
+   * 与后端 parseCustomRange 的判据**逐条对齐**（缺参 / 起止颠倒 / 终点在未来 /
+   * 超出保留期）。前端这层是为了少一次往返、提示更即时；**后端校验才是契约
+   * 边界** —— 两边判据不一致时以 mismatch 为 bug，不是"前端放宽"。 */
+  function validateRange(from, to) {
+    if (!from || !to) { return '请选择起始日期和结束日期'; }
+    if (from > to) { return '起始日期不能晚于结束日期'; }
+    var today = todayStr();
+    if (to > today) { return '结束日期不能晚于今天（' + today + '）'; }
+    var earliest = shiftDay(today, -(RETENTION_DAYS - 1));
+    if (to < earliest) {
+      return '遥测数据只保留 ' + RETENTION_DAYS + ' 天，结束日期不能早于 ' + earliest;
+    }
+    return '';
+  }
+
+  function setRangeMsg(msg) {
+    var box = $('range-msg');
+    box.textContent = msg ? ('⚠ ' + msg) : '';
+    box.hidden = !msg;
+  }
+
+  /* syncRangeBounds 给两个日期框写 min / max。
+   *
+   * min = 今天 - 89 天（保留期）、max = 今天；`to` 的 min 跟着 `from` 联动 ——
+   * 选了起始日之后，结束日就不该再能选到它之前。原生控件会直接拒绝越界的输入。 */
+  function syncRangeBounds() {
+    var today = todayStr();
+    var earliest = shiftDay(today, -(RETENTION_DAYS - 1));
+    var from = $('f-from');
+    var to = $('f-to');
+    from.min = earliest;
+    from.max = today;
+    to.min = from.value || earliest;
+    to.max = today;
+  }
+
+  /* syncPresets 让预设按钮的按下态跟着 state.window 走；custom 时全部取消。 */
+  function syncPresets() {
+    Array.prototype.forEach.call(document.querySelectorAll('.preset'), function (b) {
+      b.setAttribute('aria-pressed', b.dataset.window === state.window ? 'true' : 'false');
+    });
+  }
+
   function buildQuery() {
     var p = new URLSearchParams();
     p.set('window', state.window);
+    /* from / to 只在 custom 下发（后端对其它窗口一律忽略） */
+    if (state.window === 'custom') {
+      p.set('from', state.from);
+      p.set('to', state.to);
+    }
     if (state.project) { p.set('project', state.project); }
     if (state.provider) { p.set('provider', state.provider); }
     if (state.model) { p.set('model', state.model); }
@@ -189,6 +272,14 @@
   }
 
   function load() {
+    /* 区间不合法时**不发请求**：就地提示，等用户改对。
+     * 这一层挡在所有取数入口（刷新 / 切回视图 / 改筛选）前面 —— 否则点一下
+     * 「刷新」就会把一个注定 400 的区间打出去。 */
+    if (state.window === 'custom') {
+      var msg = validateRange(state.from, state.to);
+      setRangeMsg(msg);
+      if (msg) { return; }
+    }
     /* 取消在途请求：窗口 / 筛选变了以后，迟到的旧响应不得覆盖当前视图 */
     if (inflight) { inflight.abort(); }
     var ctrl = new AbortController();
@@ -438,16 +529,38 @@
    *
    * 一次给全：悬停整根柱（不必精确落到某一段）就能看到 输入 / 输出 / 缓存写入 /
    * 缓存读取 / 总词元 / 会话数 —— dataviz 的 "One tooltip, every series"。
+   *
+   * 排版约定（usage-custom-range-tooltip §D6/D7）：
+   *   - **总词元置顶**：它是这一桶的主数，读者就是为它悬停的
+   *   - **零值行整行不渲染**（四个分项 + 会话数）：0 行占位只会让气泡变长
+   *   - 整桶全 0（总词元与分项与会话数都是 0）→ 退化成一行「无用量」占位；
+   *     一行都不渲染的话气泡里只剩日期标题，看起来像坏了
+   *
+   * 分项值走 fmtCompact（进位）—— 原来用 fmtInt 给的是原始数字
+   * （"145,643,278"），而同一张气泡里的"总词元"是 "151M"，两种写法
+   * 并排看着别扭；而且原始数字把气泡撑得很宽。
    */
   function bucketRows(b) {
-    /* 分项值也走 fmtCompact（进位）—— 原来用 fmtInt 给的是原始数字
-       （"145,643,278"），而同一张气泡里的"总词元"是 "151M"，两种写法
-       并排看着别扭；而且原始数字把气泡撑得很宽。 */
-    var rows = SERIES.map(function (s) {
-      return { color: s.color, value: fmtCompact(b[s.key] || 0), name: s.label };
+    var total = totalTokens(b);
+    var sessions = b.sessions || 0;
+
+    if (total === 0 && sessions === 0) {
+      return [{ placeholder: true, name: '无用量' }];
+    }
+
+    var rows = [{ value: fmtCompact(total), name: '总词元', strong: true }];
+    SERIES.forEach(function (s) {
+      var v = b[s.key] || 0;
+      if (v > 0) {
+        rows.push({ color: s.color, value: fmtCompact(v), name: s.label });
+      }
     });
-    rows.push({ value: fmtCompact(totalTokens(b)), name: '总词元' });
-    rows.push({ value: fmtInt(b.sessions || 0), name: '会话数' });
+    /* 会话数与词元是两个独立的量（词元按 m.captured_at 归桶、会话数按
+     * s.started_at 归桶）—— 某桶有词元但会话数为 0 完全可能（跨天 session），
+     * 那种情况这一行不渲染是对的。 */
+    if (sessions > 0) {
+      rows.push({ value: fmtInt(sessions), name: '会话数' });
+    }
     return rows;
   }
 
@@ -612,11 +725,18 @@
   /* 事件绑定                                                             */
   /* ------------------------------------------------------------------ */
 
+  /* applyWindow 切预设：**清空日期区间** —— 预设与自定义区间互斥，任何时刻只有
+   * 一个窗口生效（后端 from/to 只在 custom 下有意义，但前端状态也要一致，
+   * 否则「点预设后日期框还留着上次选的日期」会让人以为区间还在生效）。 */
   function applyWindow(w) {
     state.window = w;
-    Array.prototype.forEach.call(document.querySelectorAll('.preset'), function (b) {
-      b.setAttribute('aria-pressed', b.dataset.window === w ? 'true' : 'false');
-    });
+    state.from = '';
+    state.to = '';
+    $('f-from').value = '';
+    $('f-to').value = '';
+    setRangeMsg('');
+    syncRangeBounds();
+    syncPresets();
     load();
   }
 
@@ -630,6 +750,31 @@
     Array.prototype.forEach.call(document.querySelectorAll('.preset'), function (b) {
       b.addEventListener('click', function () { applyWindow(b.dataset.window); });
     });
+
+    /* 自定义区间：改**任一**日期 → 切到 custom（预设全部取消按下态），防抖
+     * 350ms 后取数 —— 与三个筛选框同一套节奏。两个日期框共用一个计时器：
+     * 先选起、再选止，只该打一次接口。 */
+    var rangeTimer = null;
+    function onRangeInput() {
+      if (rangeTimer) { clearTimeout(rangeTimer); }
+      rangeTimer = setTimeout(function () {
+        rangeTimer = null;
+        state.window = 'custom';
+        state.from = $('f-from').value;
+        state.to = $('f-to').value;
+        syncPresets();
+        syncRangeBounds();
+        load();   /* 区间不合法时 load 内部就地提示、不发请求 */
+      }, 350);
+    }
+    ['f-from', 'f-to'].forEach(function (id) {
+      var input = $(id);
+      /* 原生日期控件：picker 选完既触发 input 也触发 change；两处都绑，
+       * 防抖会把重复折叠成一次。 */
+      input.addEventListener('input', onRangeInput);
+      input.addEventListener('change', onRangeInput);
+    });
+    syncRangeBounds();
 
     $('refresh').addEventListener('click', function () { load(); });
 
