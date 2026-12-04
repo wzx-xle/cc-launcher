@@ -198,7 +198,7 @@ func trimK(v float64) string {
 //     TOKENS 列 = humanize(IN+OUT+CACHE_CRE+CACHE_READ)
 //   - TOTAL 行:Label="TOTAL",数值字段 humanize,TOKENS 列同样 humanize 总和
 //     （列名 TOKENS 与汇总行的标签 TOTAL 是两回事：前者是这一行的合计，
-//       后者是所有行的合计 —— 同名会让人分不清）
+//     后者是所有行的合计 —— 同名会让人分不清）
 //
 // **没有 COST_USD 列**：用的都是第三方模型，报的 cost 折算不准（drop-cost-rename-token §D1）。
 //   - 零值桶天然 humanize 成 "0",不再需要 · / ─ / 柱占位
