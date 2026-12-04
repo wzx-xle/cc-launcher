@@ -7,23 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.27.0] - 2026-12-04 — drop-cost-rename-token + bucket-column-tokens + usage-trend-combo-exact-filter + web-url-multi-host + usage-filter-clear-and-no-auto-refresh
+
 ### Features
 - **看板与 CLI 不再显示任何 cost**：用的都是第三方模型，Claude Code 按**官方定价**折算出来的 cost 根本对不上真实账单 —— 展示一个自己知道不准的数字，比不展示更误导（用户会拿它做决策）
   - **删到 API 层**：采集层**不动**（Claude Code 发来的 cost metric 照收照存，改采集要动存储热路径 + schema 迁移，收益接近零）；聚合层**不统计**（SQL 里的 `SUM(CASE WHEN name='claude_code.cost.usage')` 去掉）；API **不返回**（`cost_usd` / `cost_share` 字段消失）；前端与 CLI **不显示**
   - 看板删掉的：KPI 的「总 cost」卡 · 趋势图的 cost 折线与右轴 · tooltip 的 cost 行 · 趋势表格与明细表的 COST 列 · 占比图的 cost 与 cost 占比 · 图例的 cost 项
   - CLI 删掉的：`ccl stats` 五种分组的 COST_USD 列 · `--day N` 桶表的 COST_USD 列
-  - **⚠️ 趋势图从"单面板双 y 轴"回到"单轴堆叠柱"** —— 没有第二个量纲了，折线与右轴一起消失。这**不是倒退**：双 y 轴是图表的"第一大反模式"（两个刻度的相对位置是任意的，会暗示数据里没有的关联），上一个 change 专门为它写了右轴标注 + 墨色 + 表面 halo 三重缓解 —— **现在整个问题不存在了**，不用压，直接没有
+  - **⚠️ 趋势图从"上下两个面板"（词元柱 + cost 折线各一块）变成"单轴堆叠柱"** —— 没有第二个量纲了，折线与右轴一起消失。这**不是倒退**：双 y 轴是图表的"第一大反模式"（两个刻度的相对位置是任意的，会暗示数据里没有的关联），中途试过把它压成"单面板双 y 轴"并专门写了右轴标注 + 墨色 + 表面 halo 三重缓解 —— **现在整个问题不存在了**，不用压，直接没有
 - **中文界面的 "token" 改成"词元"**：看板 KPI（总词元 / 输入词元 / 输出词元）· 趋势图轴标题（词元）· tooltip（总词元 / 词元 / 词元占比）· 趋势表格表头（总词元）
   - **只改用户可见的中文文案** —— JSON 字段名（`input_tokens`）、Go 标识符、spec 英文一律不动
   - **⚠️ 仓库里 "token" 有四种含义，只有第一种改**：① LLM 词元计数（本次改的）② **访问 token**（`~/.cc-launcher/web-token`、`ccl web --rotate`、session cookie、URL 的 `?token=`）③ **额度单位与厂商 URL 路径**（`/v1/token_plan/remains`、`/api/usage/token/`、`aliyun-token` 模板名）④ **语法词法单元**（`highlight.js` 的 `tokenize()`、jsonc.js 的 "Unexpected token"）—— 后三种是**别的意思**，改了就是 bug
-- **用量趋势图合并成单面板**（token 堆叠柱 + cost 折线画在**同一个坐标系**，左轴 token / 右轴 cost）：以前是上下两个面板夹一条 40px 断缝，一眼看不出"柱和线说的是同一段时间"
-  - **悬停整根柱子 → 一次给出该桶的全部明细**（输入 / 输出 / 缓存写入 / 缓存读取 / 总 token / cost / 会话数）。以前是**每段各挂一个 tooltip** —— 悬停必须精确落到那一小段；而缓存读取常常占掉整根柱子的 95%（本机实测 507M / 522M），输入段被压成 2px 的缝，根本点不着。现在命中区是整根柱（还带 12px 最小高度），指针不必精确
-  - **cost 折线退到柱子后面**（z 序更低）+ **换成淡墨色**（`--text-muted`，与轴刻度同一档）：折线与柱子讲的是同一批桶，叠在柱子上会让人先读线，深墨色的 2px 线也很跳（"太显眼"）。现在它退回成**背景里的一条趋势参考** —— 代价是线在柱子覆盖的地方会被挡住（这正是"退居次要"想要的），悬停读数不受影响
-    - 原来折线用的是 `--series-1`，和"输入"柱**同色**，容易被误读成第 5 个 token 分量 —— 换色同时解决了这个
-    - 为什么不用第 5 个 categorical 色：跑 dataviz 的 `validate_palette.js` 验过 —— 既有 4 色里 yellow↔orange 在 all-pairs 下就已经失败，试过 violet / magenta / red / green 当第 5 色**全部 FAIL**。cost 是另一个量纲、不是第 5 个类别 —— 靠「墨色 + 右轴标注 + 线型」三重区分
-    - 表面色 halo 留着（线在柱与柱的空隙里压在网格线上，halo 把它与网格分开）
+- **用量趋势图：悬停整根柱子 → 一次给出该桶的全部明细**（输入 / 输出 / 缓存写入 / 缓存读取 / 总词元 / 会话数）。以前是**每段各挂一个 tooltip** —— 悬停必须精确落到那一小段；而缓存读取常常占掉整根柱子的 95%（本机实测 507M / 522M），输入段被压成 2px 的缝，根本点不着。现在命中区是整根柱，指针不必精确
+  - **⚠️ 中途试过把趋势图"合并成单面板"（词元柱 + cost 折线同轴）—— 最终没上**：cost 整个删掉之后就没有第二个量纲了，折线与右轴一起消失（见上一条）。**发布版里没有任何 cost 图形**，留下来的是"命中区改成整根柱 + 悬停一次给全"
   - **悬停反馈**：命中的柱子整根提亮（指针移上去图形要有反应）
-  - **legend 补 cost**（线型色标，与图上的标记一致 —— 不是方块）
 - **三个筛选器改成精确匹配**（项目按**项目名** / cwd 的 basename，提供商与模型按**完整值**）：
   - **子串匹配的危害是本机实测出来的**：provider 有 `minimax` / `minimax-m3` / `minimax-m3.1-flash` / `minimax-m3-stliu14` / `minimax-me` 五个，输入 `minimax`（子串）→ **五个全中**（66 个 session）。用户以为自己选了一个，实际拿到的是一堆，"用量"数字对不上占比分解里的任何一条。项目同理：输入 `manage` 会同时命中 `community-management` 和 `system-manage`
   - **项目按 basename 而不是完整路径**：库里存的是完整路径（`/home/x/golang/cc-launcher`），界面上显示的是 basename（`cc-launcher`）—— 按完整路径等值匹配的话，用户输入界面上看到的值**永远匹配不上**。输入里带路径也没关系（取最后一段）
@@ -53,6 +50,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - **新增 `TestAPIStats_NoCostFields`**：`/api/stats` 的顶层字段清单做**双向契约**（多一个少一个都红）+ 嵌套结构（totals / sessions / buckets / 三个 breakdown）里任何名字含 cost 的键都不许有 —— 之前"字段没了"**没有任何测试守着**，将来谁加回来都没人发现
   - **变异测试验证有效**：把 `cost_usd` 加回 API → 该测试必须红 ✓
 - **smoke 测试**：桶表表头断言改成打在**表头行**上 —— `TOTAL` 既是列名也是汇总行的行标签，只看整段输出分不清是哪一个
+- **`time-buckets` 里一条恒真的场景**：断言引用的是早已不存在的旧列名（`TOTAL_TOKENS`），条件永远成立 —— 列名改成 `TOKENS` 后才重新有意义
 - **e2e**：趋势图断言改成单轴（右轴刻度数 = 0、轴标题只有「词元」、图例里没有 cost）；tooltip 断言去掉 cost 并加一条"不含 `$`"
 - **新增 `internal/stats/exact_filter_test.go`**：provider / model / project 的精确语义；`_` / `%` 不再当通配符；粘一整条前缀不同的路径也命中（归一化只看末段）
 - **`TestCountSessionsMatchesQueryStats`**：10 组过滤条件下，`CountSessionsInWindow` 与明细行数必须一致 —— 这是"两份过滤实现分叉"的守门人
@@ -82,12 +80,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - **CLI 桶表列名 `TOTAL_TOKENS` → `TOKENS`** —— 汇总**行**的标签仍是 `TOTAL`（那是"所有行的合计"，与列名是两回事）。列名不用 `TOTAL` 是因为它会和汇总行的标签撞名：同一个词在同一张表里指两个东西，读表的人要靠位置消歧，测试也只能把断言打在表头行上
 - 看板少一张 KPI 卡、趋势图少一条折线与一根右轴、两张表各少一列
 - **筛选从子串匹配改成精确匹配 = 语义收窄**：原来能匹配的更少了。依赖旧行为的脚本（拿 `--provider minimax` 当前缀用）会拿到更少的结果 —— 这是有意的（原来那种"输入一个前缀拿到 5 个 provider"的行为不是用户想要的）
-- 趋势图由上下双面板变为单面板双轴；**双 y 轴是图表的"第一大反模式"**（两个刻度的相对位置是任意的，会暗示数据里没有的关联）—— 用户明确要求合并，实现时用独立标注的右轴 + 与柱区分开的墨色 + 表面 halo 把误导性压到最低
+- 趋势图由上下双面板（词元柱 + cost 折线各一块）变为单轴堆叠柱 —— 中途试过"单面板双轴"（**双 y 轴是图表的"第一大反模式"**：两个刻度的相对位置是任意的，会暗示数据里没有的关联），但 cost 整个删掉后就没有第二个量纲了，折线与右轴一起消失（见 Features 第一条）
 - **看板不再每 30 秒自动刷新**：筛选行末尾的「自动刷新 30s」开关下线了。数据只在**三种**时刻重新取数 —— 切回用量视图、点「刷新」、改筛选条件或切时间窗口
   - **为什么**：数据源是本地 session 文件，30 秒轮询回来的绝大多数结果和上一次一模一样 —— 纯浪费；而且留一个"看不见也关不掉"的后台轮询是最坏的一种（用户想停都停不了）
   - **代价**：控制台一直开着不动的话，数字会停在你打开它那一刻（切走再切回用量视图会重载）。更新时间藏进「刷新」按钮的 title 作为折中 —— 悬停可见，不占版面
 
 ### OpenSpec
+- **归档 `drop-cost-rename-token` change**（`openspec/changes/archive/2026-12-03-drop-cost-rename-token/`）：`web-usage-stats` spec **改写 2 条**（"the dashboard exposes a JSON stats endpoint" —— 响应里不再有任何 cost 字段；"the dashboard page renders the usage overview" —— 页面不再显示任何 cost）；`stats-query` spec **改写 1 条**（`ccl stats` 的表与 `--json` 都不再有 cost 列/字段）；`time-buckets` spec **改写 1 条**（桶表不再有 COST_USD 列）
+- **归档 `bucket-column-tokens` change**（`openspec/changes/archive/2026-12-03-bucket-column-tokens/`）：`time-buckets` spec **改写 2 条**（"ccl stats --day N prints a time-bucket aggregate table" —— 汇总列名 `TOTAL_TOKENS` → `TOKENS`，与列头 `IN` / `OUT` / `CACHE_CRE` / `CACHE_READ` 同为词元计数；"ccl stats preserves base behavior when --day is not specified" —— 那条引用旧列名的恒真场景改成引用 `TOKENS`）
 - **归档 `usage-filter-clear-and-no-auto-refresh` change**（`openspec/changes/archive/2026-12-03-usage-filter-clear-and-no-auto-refresh/`）：`web-usage-stats` spec **改写 1 条**（"the dashboard supports window switching, filtering and refresh" —— 去掉"自动刷新默认开启、30 秒间隔、可关闭"，改成"**不轮询** + 筛选框**可清空** + 筛选框**平分筛选行** + **刷新按钮携带更新时间**"）
   - **MODIFIED 写的是整条新版本**（不是改动那几行）—— 归档是整条替换，delta 里没提到的旧场景会被静默吞掉（2026-11-30 实测过）。归档后已 diff 主 spec：那条 requirement 场景数 **8 → 11**（删 2 条自动刷新、增 5 条），**一条没被吞**，归档 delta 与主 spec 逐字一致
 - **归档 `usage-trend-combo-exact-filter` change**（`openspec/changes/archive/2026-12-03-usage-trend-combo-exact-filter/`）：`web-usage-stats` spec **改写 2 条**（"the dashboard exposes a JSON stats endpoint" —— 三个筛选参数改精确；"the dashboard page renders the usage overview" —— 趋势图合并成单面板双轴 + 悬停一次给全）、`stats-query` spec **改写 3 条**（`--project` / `--model` / `--provider` 三个子串语义改精确）、`time-buckets` spec **改写 1 条**（"同样的子串语义"→"同样的精确语义"，并补一条"桶表与基础查询选中同一批 session"）
