@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.28.1] - 2026-12-06 — session-model-not-erased
+
 ### Fix
 - **会话的模型名不再被后续不带 model 属性的遥测抹掉**：看板会话明细的「模型」列显示"未知"、**按模型聚合的桶里有个空桶**（实测占全量词元的 **9.52%**）、`--model` 精确筛选也筛不到那些 session —— 三个症状是同一个根因
   - **根因**：`internal/collector/store.go` 的 sessions upsert 里，**`model` 是唯一没有"空值不覆盖非空"保护的列**（`provider` / `provider_endpoint` / `cwd` 三列都有 `CASE WHEN excluded.x <> '' THEN ... ELSE ... END`）。Claude Code 上报的一批 metric **不带 model 属性**（`active_time.total` / `code_edit_tool.decision` / `commit.count` / `session.count`），它们在会话进行中持续上报、时间上**晚于**带 model 的 `token.usage` → 后续那批把已知模型名覆盖成空
