@@ -840,7 +840,7 @@ func restartDaemon() error {
 // spec/daemon-lifecycle §"ccl serve --backfill runs the historical session
 // backfill"）：
 //   - **不限量**回填（daemon 启动时的自动回填每次最多 500 行）
-//   - 幂等：只处理 cwd = '' / model = '' 的行，不改 schema
+//   - 幂等：只处理 cwd / model 为空的行，不改 schema
 //   - 打印各项 resolved / failed 计数；查不到的行是正常状态（不是错误）
 //
 // 两项回填：cwd（从 Claude Code 自己的会话记录反查）与 model（从该 session 自己

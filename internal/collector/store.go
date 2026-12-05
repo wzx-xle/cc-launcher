@@ -771,7 +771,7 @@ func backfillCwdDB(db *sql.DB, resolver CwdResolver, limit int) (resolved int, f
 //
 // 与 BackfillCwdInFile 同款：
 //   - **不限量**（limit <= 0 时不设上限；调用方传 0 = 全量）
-//   - **幂等**：只处理 model = '' 的行，不消耗任何一次性标记 → 跑两次结果一致，
+//   - **幂等**：只处理 model 为空的行，不消耗任何一次性标记 → 跑两次结果一致，
 //     之后新建的空 model 行仍可被后续回填补上
 //   - **不改 schema**
 //
