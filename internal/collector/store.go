@@ -570,7 +570,19 @@ func (s *Store) insertSession(sess Session) error {
 	//   - provider / cwd / provider_endpoint：**空值不覆盖非空**——后续不带
 	//     ccl.* 的 export 不能把已知维度抹掉（spec/session-context-attrs
 	//     §"session rows persist the launch context"）。
-	//   - ended_at / model：保持"后续 batch 覆盖"语义，与原 INSERT OR REPLACE 一致。
+	//   - model：**同样空值不覆盖非空**（与上面三个维度同款）。
+	//
+	//     为什么 model 也要保护（session-model-not-erased change）：Claude Code
+	//     上报的 metric 里有一批**不带 model 属性**（active_time.total /
+	//     code_edit_tool.decision / commit.count / session.count），它们在会话
+	//     进行中持续上报、时间上**晚于**带 model 的 token.usage。此前 model 用的是
+	//     无条件覆盖 → 后续那批把已知模型名抹成空 → 看板显示"未知"、按模型聚合
+	//     时词元落进空桶、`--model` 精确筛选也筛不到。
+	//
+	//     非空值仍然覆盖是**对的**：模型会变（用户中途换模型），所以"最后一个
+	//     非空值胜出"比"第一个"更贴近事实。
+	//   - ended_at：保持"后续 batch 覆盖"语义（**目前恒空** —— parser 从不设
+	//     EndedAt，两边都是空，覆盖不覆盖没有区别）。
 	_, err := s.db.Exec(
 		`INSERT INTO sessions
 			(id, started_at, ended_at, provider, provider_endpoint, cwd, model)
@@ -581,7 +593,7 @@ func (s *Store) insertSession(sess Session) error {
 			provider   = CASE WHEN excluded.provider <> '' THEN excluded.provider ELSE sessions.provider END,
 			provider_endpoint = CASE WHEN excluded.provider_endpoint <> '' THEN excluded.provider_endpoint ELSE sessions.provider_endpoint END,
 			cwd        = CASE WHEN excluded.cwd <> '' THEN excluded.cwd ELSE sessions.cwd END,
-			model      = excluded.model`,
+			model      = CASE WHEN excluded.model <> '' THEN excluded.model ELSE sessions.model END`,
 		sess.ID,
 		sess.StartedAt.UnixMilli(),
 		endedAt,
@@ -662,6 +674,13 @@ func (s *Store) PruneOlderThan(cutoff time.Time) (sessionsRemoved, metricsRemove
 // 无 resolver（未注入）时两者都是 0。
 func (s *Store) BackfillCwd(limit int) (resolved int, failed int, err error) {
 	return backfillCwdDB(s.db, s.resolver, limit)
+}
+
+// BackfillModels 对当前 db 做一次模型名回填（见 backfillModelsDB）。
+//
+// 与 BackfillCwd 同款：幂等、只补空行、不改 schema。
+func (s *Store) BackfillModels(limit int) (resolved int, failed int, err error) {
+	return backfillModelsDB(s.db, limit)
 }
 
 // BackfillCwdInFile 对 db 文件做一次 cwd 回填。
@@ -745,6 +764,115 @@ func backfillCwdDB(db *sql.DB, resolver CwdResolver, limit int) (resolved int, f
 		}
 	}
 	return resolved, failed, nil
+}
+
+// BackfillModelsInFile 对指定 db 文件做**模型名回填**：把 model 为空的 session 行
+// 用它自己 metrics 里观测到的模型名补上。
+//
+// 与 BackfillCwdInFile 同款：
+//   - **不限量**（limit <= 0 时不设上限；调用方传 0 = 全量）
+//   - **幂等**：只处理 model = '' 的行，不消耗任何一次性标记 → 跑两次结果一致，
+//     之后新建的空 model 行仍可被后续回填补上
+//   - **不改 schema**
+//
+// 为什么需要它：Claude Code 上报的一批 metric 不带 model 属性（active_time.total
+// 等），在 model 列为空值不覆盖非空之前，它们会把已知模型名抹成空（见
+// session-model-not-erased change）。修好写入层只保证**将来**不再被抹，已经写
+// 坏的行要靠这个回填补回来。
+func BackfillModelsInFile(dbPath string, limit int) (resolved int, failed int, err error) {
+	if _, err := os.Stat(dbPath); err != nil {
+		if os.IsNotExist(err) {
+			return 0, 0, fmt.Errorf("%w: %s", ErrNoDatabase, dbPath)
+		}
+		return 0, 0, err
+	}
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		return 0, 0, fmt.Errorf("open db: %w", err)
+	}
+	defer db.Close()
+	if _, err := db.Exec("PRAGMA busy_timeout = 3000"); err != nil {
+		return 0, 0, fmt.Errorf("设置 busy_timeout 失败: %w", err)
+	}
+	return backfillModelsDB(db, limit)
+}
+
+// backfillModelsDB 是模型名回填的核心：只处理 model 为空的行。
+//
+// 幂等由**数据驱动**：不动非空行，也不消耗任何一次性标记（PRAGMA
+// user_version 之类）——跑第二次结果与第一次一致。
+func backfillModelsDB(db *sql.DB, limit int) (resolved int, failed int, err error) {
+	// 候选行（model 为空）。limit > 0 时加 LIMIT。
+	query := `SELECT id FROM sessions WHERE model = '' ORDER BY started_at`
+	args := []any{}
+	if limit > 0 {
+		query += ` LIMIT ?`
+		args = append(args, limit)
+	}
+	rows, err := db.Query(query, args...)
+	if err != nil {
+		return 0, 0, fmt.Errorf("查询待回填 session 失败: %w", err)
+	}
+	ids := []string{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return 0, 0, fmt.Errorf("scan 待回填 session 失败: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return 0, 0, fmt.Errorf("rows: %w", err)
+	}
+
+	for _, id := range ids {
+		model, err := observedModel(db, id)
+		if err != nil {
+			return resolved, failed, err
+		}
+		if model == "" {
+			// 这个 session 的遥测里根本没有 model 标签（只有 session.count 之类）
+			// → 模型对它不可观测，**不编造**，保持空。
+			failed++
+			continue
+		}
+		// WHERE 里再带一次 model='' —— 防止并发写入期间把已补上的值覆盖掉。
+		res, err := db.Exec(`UPDATE sessions SET model = ? WHERE id = ? AND model = ''`, model, id)
+		if err != nil {
+			return resolved, failed, fmt.Errorf("回填 model 失败: %w", err)
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			resolved++
+		} else {
+			// 已被其它路径补上 → 不算成功（幂等收敛）。
+			failed++
+		}
+	}
+	return resolved, failed, nil
+}
+
+// observedModel 取该 session **最近一条**带 model 标签的 metric 里的模型名。
+//
+// 为什么取最近一条：与写入层修好后的语义一致（后到的非空值胜出 —— 模型会变，
+// 用户中途换模型是常事）→ 回填的结果和"当初没被抹"应该一致。
+//
+// 查不到（该 session 的 metrics 里没有 model 键）→ 返回空串，不报错：模型对
+// 这个 session 不可观测。
+func observedModel(db *sql.DB, sessionID string) (string, error) {
+	var model string
+	err := db.QueryRow(`SELECT json_extract(labels, '$.model') FROM metrics
+	                    WHERE session_id = ? AND json_extract(labels, '$.model') IS NOT NULL
+	                    ORDER BY captured_at DESC LIMIT 1`, sessionID).Scan(&model)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", nil
+		}
+		return "", fmt.Errorf("查 session %q 的模型名失败: %w", sessionID, err)
+	}
+	return model, nil
 }
 
 // Close 停止接收，等队列清空，做 WAL checkpoint，关闭 db。

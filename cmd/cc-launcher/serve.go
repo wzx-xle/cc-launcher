@@ -646,7 +646,7 @@ func registerServeFlags(fs *flag.FlagSet) (stop, restore, status, restart, backf
 	restore = fs.Bool("restore", false, "清理旧版 ccl 留在 ~/.claude/settings.json 里的 OTel 注入痕迹")
 	status = fs.Bool("status", false, "打印 daemon 状态摘要（pid / 端口可达 / db 文件大小 / session 数）")
 	restart = fs.Bool("restart", false, "热重启 daemon（SIGTERM 旧 daemon + fork 新 binary daemon）")
-	backfill = fs.Bool("backfill", false, "回填历史 session 的 cwd（不限量；查不到的保持未知项目）")
+	backfill = fs.Bool("backfill", false, "回填历史 session 的 cwd 与 model（不限量；查不到的保持未知项目/未知模型）")
 	compact = fs.Bool("compact", false, "收缩 telemetry.db（VACUUM 回收空闲空间；daemon 在跑则先停后拉起）")
 	return
 }
@@ -836,11 +836,15 @@ func restartDaemon() error {
 
 // runBackfillInner 是 `ccl serve --backfill` 的实现。
 //
-// 行为（web-backfill-to-serve §D1 / spec/daemon-lifecycle §"ccl serve
-// --backfill runs the historical cwd backfill"）：
+// 行为（web-backfill-to-serve §D1 / session-model-not-erased §D3 /
+// spec/daemon-lifecycle §"ccl serve --backfill runs the historical session
+// backfill"）：
 //   - **不限量**回填（daemon 启动时的自动回填每次最多 500 行）
-//   - 幂等：只处理 cwd = ” 的行，不改 schema
-//   - 打印 resolved / failed 计数；查不到的行是正常状态（不是错误）
+//   - 幂等：只处理 cwd = '' / model = '' 的行，不改 schema
+//   - 打印各项 resolved / failed 计数；查不到的行是正常状态（不是错误）
+//
+// 两项回填：cwd（从 Claude Code 自己的会话记录反查）与 model（从该 session 自己
+// 的 metrics 里观测到的模型名反查）。
 //
 // 独立进程直接操作 db 文件（WAL 模式下与 daemon 的写入并发安全）。
 func runBackfillInner() error {
@@ -861,6 +865,15 @@ func runBackfillInner() error {
 	fmt.Printf("cwd 回填完成: resolved=%d failed=%d\n", resolved, failed)
 	if failed > 0 {
 		fmt.Println("  failed 的行是查不到会话记录的历史会话（Claude Code 已清理），保持「未知项目」。")
+	}
+
+	modelResolved, modelFailed, err := collector.BackfillModelsInFile(dbPath, 0)
+	if err != nil {
+		return fmt.Errorf("model 回填失败: %w", err)
+	}
+	fmt.Printf("model 回填完成: resolved=%d failed=%d\n", modelResolved, modelFailed)
+	if modelFailed > 0 {
+		fmt.Println("  failed 的行是遥测里没有 model 标签的会话（模型对它不可观测），保持「未知模型」。")
 	}
 	return nil
 }
@@ -906,12 +919,17 @@ ccl 的 OTel daemon lifecycle and ccl settings restore 入口。
   与 --stop / --restore / --status 互斥。
 
 --backfill
-  回填历史 session 的 cwd：把 sessions 表里 cwd 为空的行，用 Claude Code 的
-  会话记录（~/.claude/projects/*/<session-id>.jsonl 里的顶层 cwd 字段）补上。
+  回填历史 session 的**两个缺失维度**：
+    - cwd：把 sessions 表里 cwd 为空的行，用 Claude Code 的会话记录
+      （~/.claude/projects/*/<session-id>.jsonl 里的顶层 cwd 字段）补上
+    - model：把 sessions 表里 model 为空的行，用它自己 metrics 里观测到的
+      模型名补上（Claude Code 早期上报的一批 metric 不带 model 标签，会把
+      已知模型名抹成空）
   与 daemon 启动时的自动回填不同，这里的回填**不限量**（自动回填每次启动
   最多 500 行）。
-  幂等：只处理 cwd 为空的行，跑两次结果一致；查不到的行（Claude Code 已清理
-  的旧会话）保持「未知项目」，不是错误。
+  幂等：只处理值为空的行，跑两次结果一致；查不到的行（Claude Code 已清理
+  的旧会话 / 遥测里没有 model 标签的会话）保持「未知项目」/「未知模型」，
+  不是错误。
   与 --stop / --restore / --status / --restart 互斥。
 
 --compact

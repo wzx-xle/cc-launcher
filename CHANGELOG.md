@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fix
+- **会话的模型名不再被后续不带 model 属性的遥测抹掉**：看板会话明细的「模型」列显示"未知"、**按模型聚合的桶里有个空桶**（实测占全量词元的 **9.52%**）、`--model` 精确筛选也筛不到那些 session —— 三个症状是同一个根因
+  - **根因**：`internal/collector/store.go` 的 sessions upsert 里，**`model` 是唯一没有"空值不覆盖非空"保护的列**（`provider` / `provider_endpoint` / `cwd` 三列都有 `CASE WHEN excluded.x <> '' THEN ... ELSE ... END`）。Claude Code 上报的一批 metric **不带 model 属性**（`active_time.total` / `code_edit_tool.decision` / `commit.count` / `session.count`），它们在会话进行中持续上报、时间上**晚于**带 model 的 `token.usage` → 后续那批把已知模型名覆盖成空
+  - **实测**（本机遥测库 145 个 session）：70 个 session 的 model 是空的 —— 其中 **14 个是被抹掉的**（它们的 metrics 里有 5 ~ 1602 条带 model 的 `token.usage`，真实模型查得到），另 56 个是**本来就未知**（只有 `session.count` 一条 metric，它本身不带 model；0 词元）
+  - **修法**：upsert 的 `model` 改成与 provider / cwd 同款的空值不覆盖（**非空值仍然覆盖** —— 模型会变，用户中途换模型是常事，"最后一个非空值胜出"更贴近事实）；另加**模型名回填**（从该 session 自己 metrics 里最近一条带 model 标签的 metric 反查），并进 `ccl serve --backfill`
+  - **回填实测**：对真实库的一份拷贝跑回填 → `resolved=14 failed=56`（与上面那两类**精确吻合**）；空模型桶的词元占比 **9.52% → 0.00%**，已知的模型名一个没动
+  - **⚠️ 有两件事本次不修**：① 一个 session **中途换过模型**时，词元仍会全归到 session 行上的那一个模型（按模型聚合用的是 session 级的单值 —— 这是**既有**偏差，不是本次 bug 造成的，要修得让桶统计按 metric 的 labels 分组，是独立且大得多的改动）；② 遥测里根本没有 model 标签的 session **仍然是"未知"**（模型对它不可观测，不编造）
+- **`ccl serve --backfill` 现在回填两项**（cwd 与 model），输出分别报告计数；help 文案同步改
+
+### Tests
+- **`internal/collector/launchctx_test.go`**：`TestStore_EmptyDoesNotOverwrite` 的断言**扩到 `model`** —— 这条契约测试原本只查 provider / endpoint / cwd，**唯独漏了 model**，测试在、缺了一列，正是这个洞能一直存在的原因；另加 `TestStore_LaterModelUpdatesModel`（后到的非空 model 能覆盖旧值 —— 模型会变）
+- **变异测试验证新测试真的有效**：把 upsert 的 `model` 改回 `excluded.model`（旧写法）→ 新测试**变红**（"空 model 不应覆盖已知模型: model=\"\""）→ 还原后变绿
+- **`internal/collector/model_test.go`（新增）**：模型名回填的契约 —— 只补空行 / 保留已知值 / **没有可观测模型的行保持空**（不编造）/ 幂等（跑两次第二次没有新增）/ 不改 schema / 库不存在时报错
+- **`cmd/cc-launcher/backfill_model_test.go`（新增）**：`ccl serve --backfill` **两项都跑、都报告**（用临时 HOME 隔离，不碰真实的 `~/.cc-launcher/telemetry.db`）—— 回填逻辑在 collector 层有单测，但"命令有没有真的把两项都跑"只有从命令入口看得到
+
+### OpenSpec
+- **归档 `session-model-not-erased` change**（`openspec/changes/archive/2026-12-05-session-model-not-erased/`）：`telemetry-storage` spec **新增 2 条 requirement**（"the model observed in the metrics is persisted on the session row" —— 含"后续 batch 不抹掉已知模型名"；"session rows are repaired with the model observed in their metrics" —— 回填契约）；`daemon-lifecycle` spec **改写 1 条**（"ccl serve --backfill runs the historical cwd backfill" → **REMOVED + ADDED** 成 "runs the historical session backfill"，因为命令现在做两件事，旧标题不再描述它）
+
 ## [0.28.0] - 2026-12-05 — usage-custom-range-tooltip + usage-range-picker
 
 ### Features

@@ -65,15 +65,15 @@ func makePayload(t *testing.T, sessionID string, resAttrs map[string]string) []b
 }
 
 // readSessionRow 读 session 行的 provider / provider_endpoint / cwd。
-func readSessionRow(t *testing.T, dbPath, id string) (provider, endpoint, cwd string) {
+func readSessionRow(t *testing.T, dbPath, id string) (provider, endpoint, cwd, model string) {
 	t.Helper()
 	db, err := sql.Open("sqlite", dbPath+"?mode=ro")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	err = db.QueryRow(`SELECT provider, provider_endpoint, cwd FROM sessions WHERE id=?`, id).
-		Scan(&provider, &endpoint, &cwd)
+	err = db.QueryRow(`SELECT provider, provider_endpoint, cwd, model FROM sessions WHERE id=?`, id).
+		Scan(&provider, &endpoint, &cwd, &model)
 	if err != nil {
 		t.Fatalf("read session %q: %v", id, err)
 	}
@@ -151,13 +151,18 @@ func TestStore_PersistsLaunchContext(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	provider, endpoint, cwd := readSessionRow(t, dbPath, "sess-1")
+	provider, endpoint, cwd, _ := readSessionRow(t, dbPath, "sess-1")
 	if provider != "minimax" || endpoint != "api.minimax.cn" || cwd != "/home/u/proj" {
 		t.Fatalf("落库不对: provider=%q endpoint=%q cwd=%q", provider, endpoint, cwd)
 	}
 }
 
 // TestStore_EmptyDoesNotOverwrite 断言空值不覆盖非空、后到的非空值补上空字段。
+//
+// **model 也在断言范围里**（session-model-not-erased change）：Claude Code 上报
+// 的一批 metric 不带 model 属性（active_time.total 等），它们在会话进行中持续
+// 上报、时间上晚于带 model 的 token.usage —— 此前 model 用无条件覆盖，已知模型名
+// 会被后续那批抹成空。
 func TestStore_EmptyDoesNotOverwrite(t *testing.T) {
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "telemetry.db")
@@ -176,11 +181,12 @@ func TestStore_EmptyDoesNotOverwrite(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	// 再写一条同 id、不带上下文的
+	// 再写一条同 id、不带上下文的（**model 也为空** —— 模拟 active_time.total
+	// 那批不带 model 属性的 export）
 	if err := s.WriteSession(Session{
 		ID: "sess-1", StartedAt: now,
 		Provider: "", Cwd: "", ProviderEndpoint: "",
-		Model: "m",
+		Model: "",
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -191,9 +197,12 @@ func TestStore_EmptyDoesNotOverwrite(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	provider, endpoint, cwd := readSessionRow(t, dbPath, "sess-1")
+	provider, endpoint, cwd, model := readSessionRow(t, dbPath, "sess-1")
 	if provider != "minimax" || endpoint != "api.minimax.cn" || cwd != "/home/u/proj" {
 		t.Fatalf("空值不应覆盖非空: provider=%q endpoint=%q cwd=%q", provider, endpoint, cwd)
+	}
+	if model != "m" {
+		t.Fatalf("空 model 不应覆盖已知模型: model=%q", model)
 	}
 }
 
@@ -225,9 +234,46 @@ func TestStore_LaterValueFillsEmpty(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	provider, endpoint, cwd := readSessionRow(t, dbPath, "sess-1")
+	provider, endpoint, cwd, model := readSessionRow(t, dbPath, "sess-1")
 	if provider != "minimax" || endpoint != "api.minimax.cn" || cwd != "/home/u/proj" {
 		t.Fatalf("后到的非空值应补上空字段: provider=%q endpoint=%q cwd=%q", provider, endpoint, cwd)
+	}
+	if model != "m" {
+		t.Fatalf("后到的非空 model 应补上空字段: model=%q", model)
+	}
+}
+
+// TestStore_LaterModelUpdatesModel 断言后到的**非空** model 能覆盖旧模型名 ——
+// 模型会变（用户中途换模型），所以"最后一个非空值胜出"，与 provider / cwd 的
+// "首个非空值胜出"不同。
+//
+// 这条与 TestStore_EmptyDoesNotOverwrite 是一对：空的不覆盖、非空的覆盖。
+func TestStore_LaterModelUpdatesModel(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "telemetry.db")
+
+	s, err := OpenStore(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+
+	if err := s.WriteSession(Session{ID: "sess-1", StartedAt: now, Model: "model-a"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.WriteSession(Session{ID: "sess-1", StartedAt: now, Model: "model-b"}); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := s.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	_, _, _, model := readSessionRow(t, dbPath, "sess-1")
+	if model != "model-b" {
+		t.Fatalf("后到的非空 model 应覆盖旧值: model=%q", model)
 	}
 }
 
@@ -272,7 +318,7 @@ func TestMigrate_AddsProviderEndpointColumn(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	provider, endpoint, cwd := readSessionRow(t, dbPath, "old-1")
+	provider, endpoint, cwd, _ := readSessionRow(t, dbPath, "old-1")
 	if provider != "deepseek" || cwd != "/old/proj" {
 		t.Fatalf("旧行数据丢失: provider=%q cwd=%q", provider, cwd)
 	}
@@ -293,7 +339,7 @@ func TestMigrate_AddsProviderEndpointColumn(t *testing.T) {
 	if err := s2.Close(ctx); err != nil {
 		t.Fatal(err)
 	}
-	provider, endpoint, cwd = readSessionRow(t, dbPath, "old-1")
+	provider, endpoint, cwd, _ = readSessionRow(t, dbPath, "old-1")
 	if provider != "deepseek" || cwd != "/old/proj" || endpoint != "" {
 		t.Fatalf("重复启动后数据应不变: provider=%q endpoint=%q cwd=%q", provider, endpoint, cwd)
 	}
@@ -359,7 +405,7 @@ func TestStore_ResolverEnrich(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, _, cwd := readSessionRow(t, dbPath, "sess-1")
+	_, _, cwd, _ := readSessionRow(t, dbPath, "sess-1")
 	if cwd != "/home/u/resolved" {
 		t.Fatalf("cwd: got %q, want /home/u/resolved", cwd)
 	}
@@ -383,7 +429,7 @@ func TestStore_ResolverFailureDoesNotFailWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, _, cwd := readSessionRow(t, dbPath, "sess-1")
+	_, _, cwd, _ := readSessionRow(t, dbPath, "sess-1")
 	if cwd != "" {
 		t.Fatalf("解析失败应留空, got %q", cwd)
 	}
@@ -413,7 +459,7 @@ func TestStore_ResolverDoesNotOverridePayloadCwd(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, _, cwd := readSessionRow(t, dbPath, "sess-1")
+	_, _, cwd, _ := readSessionRow(t, dbPath, "sess-1")
 	if cwd != "/home/u/from-payload" {
 		t.Fatalf("launch 上下文优先, got %q", cwd)
 	}
@@ -486,11 +532,11 @@ func TestBackfillCwd_Idempotent(t *testing.T) {
 	}
 
 	// 非空 cwd 不被改写
-	_, _, cwd3 := readSessionRow(t, dbPath, "sess-3")
+	_, _, cwd3, _ := readSessionRow(t, dbPath, "sess-3")
 	if cwd3 != "/keep/me" {
 		t.Errorf("非空 cwd 被改写: %q", cwd3)
 	}
-	_, _, cwd1 := readSessionRow(t, dbPath, "sess-1")
+	_, _, cwd1, _ := readSessionRow(t, dbPath, "sess-1")
 	if cwd1 != "/home/u/one" {
 		t.Errorf("sess-1 cwd: got %q", cwd1)
 	}
