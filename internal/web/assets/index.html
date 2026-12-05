@@ -38,20 +38,36 @@
             <button type="button" class="preset" data-window="7d" aria-pressed="true">7 天</button>
             <button type="button" class="preset" data-window="30d" aria-pressed="false">30 天</button>
           </div>
-          <!-- 自定义日期区间（取代原来的「90 天」按钮）：起止日**都**可选。
-               选了日期 → 预设全部取消按下态；点预设 → 两个日期框清空。 -->
-          <label class="field date">
-            <span class="field-label">起始</span>
-            <span class="field-box">
-              <input type="date" id="f-from" aria-label="起始日期" autocomplete="off">
-            </span>
-          </label>
-          <label class="field date">
-            <span class="field-label">结束</span>
-            <span class="field-box">
-              <input type="date" id="f-to" aria-label="结束日期" autocomplete="off">
-            </span>
-          </label>
+          <!-- 日期区间：单个区间框 + 自写的日历弹层（usage-range-picker change）。
+               框里显示**当前生效区间**的具体日期；点开是双月日历，先点起点再点终点，
+               点「确定」才生效。四个预设是这张框的快捷方式（点预设 = 填一段具体日期）。 -->
+          <div class="range-field" id="range-field">
+            <button type="button" class="range-btn" id="f-range"
+                    aria-haspopup="dialog" aria-expanded="false" aria-label="选择日期区间">
+              <svg class="range-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+                <rect x="1.5" y="3.5" width="13" height="11" rx="2"></rect>
+                <path d="M1.5 6.8h13M5 1.8v3.4M11 1.8v3.4"></path>
+              </svg>
+              <span class="range-text" id="f-range-text">—</span>
+              <span class="range-caret" aria-hidden="true">▾</span>
+            </button>
+            <!-- 日历弹层：内容由 usage.js 渲染（草稿态，点确定才生效） -->
+            <div class="range-pop" id="range-pop" role="dialog" aria-label="选择日期区间" hidden>
+              <div class="range-pop-head">
+                <button type="button" class="range-nav" id="range-prev" aria-label="上一月">‹</button>
+                <div class="range-months" id="range-months"></div>
+                <button type="button" class="range-jump" id="range-jump" hidden>跳到终点</button>
+                <button type="button" class="range-nav" id="range-next" aria-label="下一月">›</button>
+              </div>
+              <div class="range-grids" id="range-grids"></div>
+              <div class="range-pop-foot">
+                <span class="range-hint" id="range-hint"></span>
+                <button type="button" class="btn ghost" id="range-today">今天</button>
+                <button type="button" class="btn ghost" id="range-cancel">取消</button>
+                <button type="button" class="btn" id="range-apply">确定</button>
+              </div>
+            </div>
+          </div>
           <!-- 区间不合法时的就地提示（不发请求） -->
           <span class="range-msg" id="range-msg" role="status" aria-live="polite" hidden></span>
           <!-- 三个筛选框：平分筛选行的剩余宽度；框内右侧的 × 只在有内容时出现 -->
@@ -127,6 +143,7 @@
 </div>
 
 <div class="tooltip" id="tooltip" hidden></div>
+<script src="/ui/rangedate.js?v=__ASSET_VERSION__"></script>
 <script src="/ui/usage.js?v=__ASSET_VERSION__"></script>
     <script src="/ui/jsonc.js?v=__ASSET_VERSION__"></script>
     <script src="/ui/highlight.js?v=__ASSET_VERSION__"></script>

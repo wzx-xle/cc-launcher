@@ -164,6 +164,14 @@ async function postJSON(p, body) {
 /* 生命周期                                                                 */
 /* ------------------------------------------------------------------------ */
 
+/* initialResp 是首次打开控制台的响应（before() 里 goto 拿到的）。
+ *
+ * 为什么 goto 放在 before() 而不是第一个用例里：**访问 token 是一次性的**
+ * （服务端验证后就把 token 从 URL 里摘掉，改用 cookie）—— 第二次带 token
+ * 的 goto 会 401。而"页面打开"这件事是**所有用例的前提**（单跑一个用例时
+ * 页面也得在控制台上，reload 才不会在 about:blank 上永远悬着）。 */
+let initialResp;
+
 before(async () => {
   assert.ok(BASE, '要设 BASE_URL');
   assert.ok(TOKEN, '要设 TOKEN');
@@ -177,6 +185,9 @@ before(async () => {
     args: ['--no-sandbox', '--disable-dev-shm-usage'],
   });
   page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  /* 默认超时压到 15s：卡住时快速失败并指出是哪个操作（Playwright 默认 30s，
+     一旦有用例等满超时，整轮 e2e 要多花好几分钟才报错）。 */
+  page.setDefaultTimeout(15000);
   errors = watch(page);
   /* 盯住 setInterval —— 用量页以前每 30 秒轮询一次数据，自动刷新下线后
    * 前端不该再注册任何定时器。这个钩子在页面脚本之前跑。 */
@@ -192,6 +203,8 @@ before(async () => {
    * 只能有**一个** dialog handler —— 两个 handler 会抢同一个 dialog
    * ("Cannot accept dialog which is already handled")。 */
   page.on('dialog', (d) => { lastDialog = d.message(); d.accept().catch(() => {}); });
+
+  initialResp = await page.goto(BASE + '/ui?token=' + TOKEN, { waitUntil: 'networkidle' });
 });
 
 after(async () => {
@@ -221,8 +234,7 @@ function findChromium() {
 
 test('页面加载：四个视图都在，没有任何报错', async () => {
   resetErrors();
-  const resp = await page.goto(BASE + '/ui?token=' + TOKEN, { waitUntil: 'networkidle' });
-  assert.equal(resp.status(), 200);
+  assert.equal(initialResp.status(), 200);
   const navs = await page.$$eval('.nav-btn', (ns) => ns.map((n) => n.dataset.view));
   assert.deepEqual(navs, ['usage', 'providers', 'claude', 'sessions']);
   assertNoErrors('加载');
@@ -237,7 +249,13 @@ async function visibleButtons(sel) {
   const all = await page.$$(sel);
   const out = [];
   for (const b of all) {
-    if (await b.isVisible()) { out.push(b); }
+    if (!(await b.isVisible())) { continue; }
+    /* 禁用的按钮用户也点不动 —— 跳过（Playwright 点 disabled 会一直等到超时）。
+       日历里保留期之外 / 未来的日子就是 disabled 的。 */
+    if (!(await b.isEnabled())) { continue; }
+    /* 弹层里的按钮不在"视图按钮"的范围里：日历弹层是浮层，有自己的用例。 */
+    if (await b.evaluate((el) => !!el.closest('.range-pop'))) { continue; }
+    out.push(b);
   }
   return out;
 }
@@ -1090,144 +1108,339 @@ test('用量气泡：整桶全 0 时退化成一行「无用量」', async () =>
 });
 
 /* ------------------------------------------------------------------------ */
-/* 窗口控件：预设集合 + 自定义日期区间                                         */
+/* 区间框：单框 + 自写日历弹层                                               */
 /* ------------------------------------------------------------------------ */
 
-test('用量窗口：预设是今日/昨日/7 天/30 天，没有 90 天；日期框受保留期约束', async () => {
-  resetErrors();
+/* daySlash 把 'YYYY-MM-DD' 显示成 'YYYY/MM/DD'（区间框里的格式）。 */
+function daySlash(s) { return String(s).replace(/-/g, '/'); }
+
+/* rangeText 区间框里显示的文本。 */
+async function rangeText() {
+  return ((await page.textContent('#f-range-text')) || '').trim();
+}
+
+/* openRange 打开日历弹层。 */
+async function openRange() {
+  await page.click('#f-range');
+  await page.waitForSelector('#range-pop:not([hidden])', { timeout: 5000 });
+  await page.waitForTimeout(150);
+}
+
+/* showDayInCalendar 往前翻页直到某天出现在日历里。 */
+async function showDayInCalendar(date) {
+  for (let i = 0; i < 8; i++) {
+    if (await page.locator('#range-grids .range-day[data-date="' + date + '"]').count() > 0) {
+      return true;
+    }
+    await page.click('#range-prev');
+    await page.waitForTimeout(120);
+  }
+  return (await page.locator('#range-grids .range-day[data-date="' + date + '"]').count()) > 0;
+}
+
+/* pickDay 在日历里点某一天。 */
+async function pickDay(date) {
+  await page.locator('#range-grids .range-day[data-date="' + date + '"]').click();
+  await page.waitForTimeout(120);
+}
+
+/* pressedPresets 当前处于按下态的预设。 */
+async function pressedPresets() {
+  return await page.$$eval('.preset', (bs) =>
+    bs.filter((b) => b.getAttribute('aria-pressed') === 'true').map((b) => b.dataset.window));
+}
+
+/* resetUsage 把页面重载回初始状态。
+ *
+ * 为什么每个用例都要重载：生效区间是**页面级**状态 —— 前一个用例把窗口切成了
+ * 「今日」，后一个用例看到的还是那个区间。指望用例之间互不干扰，会写出**假的
+ * 断言**（实测：前一个用例点了「今日」，下一个用例断言"区间框初始显示 7 天"
+ * 就红了，而代码其实是对的）。 */
+async function resetUsage() {
+  await page.reload({ waitUntil: 'load' });
+  /* 等 usage.js 把区间算出来（区间框的文本是 JS 写的，DOM 里一开始是 "—"）——
+     不等的话，下一步点导航时页面可能还没初始化完。 */
+  await page.waitForFunction(() => {
+    const t = document.getElementById('f-range-text');
+    return !!(t && t.textContent && t.textContent.indexOf('/') > 0);
+  }, null, { timeout: 20000 });
   await gotoView('usage');
+}
+
+/* watchStats 收集 /api/stats 请求 URL（返回的数组带 stop()）。 */
+function watchStats() {
+  const reqs = [];
+  const onReq = (r) => { if (r.url().includes('/api/stats')) { reqs.push(r.url()); } };
+  page.on('request', onReq);
+  reqs.stop = () => page.off('request', onReq);
+  return reqs;
+}
+
+test('用量窗口：预设仍是今日/昨日/7 天/30 天；区间框初始显示 7 天的具体日期', async () => {
+  resetErrors();
+  await resetUsage();
 
   const wins = await page.$$eval('.preset', (bs) => bs.map((b) => b.dataset.window));
   assert.deepEqual(wins, ['today', 'yesterday', '7d', '30d'], '预设集合不对：' + wins.join(','));
   const labels = await page.$$eval('.preset', (bs) => bs.map((b) => b.textContent.trim()));
   assert.deepEqual(labels, ['今日', '昨日', '7 天', '30 天'], '预设文案不对：' + labels.join(','));
 
-  /* 日期框的 min / max：保留期 90 天（含首尾 → 最早今天-89）、最晚今天 */
-  const today = await dayOffset(0);
-  const earliest = await dayOffset(-89);
-  for (const id of ['#f-from', '#f-to']) {
-    assert.equal(await page.getAttribute(id, 'min'), earliest, id + ' 的 min 应为今天-89 天');
-    assert.equal(await page.getAttribute(id, 'max'), today, id + ' 的 max 应为今天');
-  }
+  /* 区间框显示的是**具体日期**：今天往前 6 天 ~ 今天（含今天共 7 天） */
+  const from = await dayOffset(-6);
+  const to = await dayOffset(0);
+  assert.equal(await rangeText(), daySlash(from) + ' - ' + daySlash(to),
+    '区间框应显示 7 天的具体日期');
+  assert.deepEqual(await pressedPresets(), ['7d'], '默认 7 天应处于按下态');
   assertNoErrors('窗口控件');
 });
 
-test('用量窗口：选日期区间 → 发 window=custom&from&to 且预设全部取消；点预设 → 日期清空', async () => {
+test('用量窗口：点预设立即生效，并把该预设的具体日期填进区间框', async () => {
   resetErrors();
-  await gotoView('usage');
-  await page.click('.preset[data-window="7d"]');
-  await page.waitForTimeout(800);
+  await resetUsage();
 
-  const reqs = [];
-  const onReq = (r) => { if (r.url().includes('/api/stats')) { reqs.push(r.url()); } };
-  page.on('request', onReq);
+  const reqs = watchStats();
+  await page.click('.preset[data-window="30d"]');
+  await page.waitForTimeout(900);
+  reqs.stop();
 
-  /* 区间取"今天-3 ~ 今天-1"：两个日期都严格在过去，容器时区与浏览器时区
-     不一致时也不会撞上后端"终点在未来"的 400。 */
+  const from = await dayOffset(-29);
+  const to = await dayOffset(0);
+  assert.equal(await rangeText(), daySlash(from) + ' - ' + daySlash(to),
+    '点 30 天后框里应显示那 30 天');
+  assert.deepEqual(await pressedPresets(), ['30d'], '30 天应处于按下态');
+
+  const last = reqs.filter((u) => u.includes('/api/stats')).pop() || '';
+  assert.ok(last.includes('window=30d'), '请求应是 window=30d：' + last);
+  assert.ok(!last.includes('from='), '预设请求不该带 from/to');
+  assertNoErrors('预设切换');
+});
+
+test('用量窗口：单日区间只显示一个日期', async () => {
+  resetErrors();
+  await resetUsage();
+
+  await page.click('.preset[data-window="yesterday"]');
+  await page.waitForTimeout(700);
+  const y = await dayOffset(-1);
+  assert.equal(await rangeText(), daySlash(y), '单日区间不该把日期显示两遍');
+
+  await page.click('.preset[data-window="today"]');
+  await page.waitForTimeout(700);
+  const t = await dayOffset(0);
+  assert.equal(await rangeText(), daySlash(t), '今日应只显示一个日期');
+  assertNoErrors('单日显示');
+});
+
+test('用量窗口：弹层里选区间 → 点确定才生效（请求 custom + 框里更新）', async () => {
+  resetErrors();
+  await resetUsage();
+
+  const reqs = watchStats();
+  await openRange();
+
   const from = await dayOffset(-3);
   const to = await dayOffset(-1);
-  await page.fill('#f-from', from);
-  await page.waitForTimeout(500);
-  await page.fill('#f-to', to);
-  await page.waitForTimeout(900);   /* 等 350ms 防抖 + 请求 */
-  page.off('request', onReq);
+  await pickDay(from);
+  await pickDay(to);
+
+  /* 还没点确定 → 不该发任何请求 */
+  assert.equal(reqs.filter((u) => u.includes('/api/stats')).length, 0,
+    '确定之前不该发请求');
+
+  await page.click('#range-apply');
+  await page.waitForTimeout(900);
+  reqs.stop();
+
+  assert.equal(await rangeText(), daySlash(from) + ' - ' + daySlash(to),
+    '框里应显示选中的区间');
+  assert.deepEqual(await pressedPresets(), [], '这个区间不命中任何预设');
 
   const custom = reqs.filter((u) => u.includes('window=custom'));
-  assert.ok(custom.length > 0, '该发出 window=custom 的请求：' + reqs.join(' | '));
+  assert.ok(custom.length > 0, '应发出 window=custom 的请求');
   const last = custom[custom.length - 1];
   assert.ok(last.includes('from=' + from), '请求应带 from=' + from + '：' + last);
   assert.ok(last.includes('to=' + to), '请求应带 to=' + to + '：' + last);
 
-  /* 选了区间 → 没有任何预设处于按下态 */
-  const pressed = await page.$$eval('.preset', (bs) =>
-    bs.filter((b) => b.getAttribute('aria-pressed') === 'true').map((b) => b.dataset.window));
-  assert.deepEqual(pressed, [], '选区间后不该有预设在按下态：' + pressed.join(','));
-
-  /* 图表确实按新区间重画了（桶数与区间天数一致） */
+  /* 图表确实按新区间重画了（3 天区间 → 3 根柱） */
   await ensureChartVisible();
   const barCount = await page.locator('#trend .bar .hit').count();
   assert.equal(barCount, 3, '3 天区间应画 3 根柱，实测 ' + barCount);
-
-  /* 点预设 → 日期框清空、请求回到预设窗口、不再带 from/to */
-  reqs.length = 0;
-  page.on('request', onReq);
-  await page.click('.preset[data-window="7d"]');
-  await page.waitForTimeout(900);
-  page.off('request', onReq);
-
-  assert.equal(await page.inputValue('#f-from'), '', '点预设后起始日期应清空');
-  assert.equal(await page.inputValue('#f-to'), '', '点预设后结束日期应清空');
-  const back = reqs.filter((u) => u.includes('/api/stats'));
-  assert.ok(back.length > 0, '点预设应重新取数');
-  assert.ok(back[back.length - 1].includes('window=7d'), '应回到 window=7d：' + back.join(' | '));
-  assert.ok(!back[back.length - 1].includes('from='), '预设请求不该带 from');
-  const pressed2 = await page.$$eval('.preset', (bs) =>
-    bs.filter((b) => b.getAttribute('aria-pressed') === 'true').map((b) => b.dataset.window));
-  assert.deepEqual(pressed2, ['7d'], '7d 应回到按下态：' + pressed2.join(','));
-
-  assertNoErrors('日期区间切换');
+  assertNoErrors('弹层选区间');
 });
 
-test('用量窗口：区间不合法时不发请求并就地提示', async () => {
+test('用量窗口：取消 / Esc 丢弃草稿，区间与请求一个字都不动', async () => {
   resetErrors();
-  await gotoView('usage');
-  await page.click('.preset[data-window="7d"]');
-  await page.waitForTimeout(800);
+  await resetUsage();
 
-  const reqs = [];
-  const onReq = (r) => { if (r.url().includes('/api/stats')) { reqs.push(r.url()); } };
-  page.on('request', onReq);
+  const before = await rangeText();
+  const reqs = watchStats();
 
-  /* 起止颠倒（两个日期都在 min/max 内，只触发前端自己的校验） */
-  await page.fill('#f-from', await dayOffset(-1));
-  await page.waitForTimeout(500);
-  await page.fill('#f-to', await dayOffset(-3));
-  await page.waitForTimeout(900);
-  page.off('request', onReq);
+  /* 取消 */
+  await openRange();
+  await pickDay(await dayOffset(-3));
+  await pickDay(await dayOffset(-1));
+  await page.click('#range-cancel');
+  await page.waitForTimeout(600);
+  assert.ok(await page.locator('#range-pop').isHidden(), '取消后弹层应关闭');
+  assert.equal(await rangeText(), before, '取消后区间框应恢复原样');
+  assert.equal(reqs.filter((u) => u.includes('/api/stats')).length, 0, '取消后不该发请求');
 
-  assert.equal(reqs.length, 0, '区间不合法时不该发请求：' + reqs.join(' | '));
-  const msg = page.locator('#range-msg');
-  assert.ok(await msg.isVisible(), '应就地给出提示');
-  assert.ok(((await msg.textContent()) || '').includes('起始'), '提示应说明是起始晚于结束：' + (await msg.textContent()));
+  /* Esc */
+  await openRange();
+  await pickDay(await dayOffset(-4));
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(600);
+  assert.ok(await page.locator('#range-pop').isHidden(), 'Esc 后弹层应关闭');
+  assert.equal(await rangeText(), before, 'Esc 后区间框应恢复原样');
+  assert.equal(reqs.filter((u) => u.includes('/api/stats')).length, 0, 'Esc 后不该发请求');
+  reqs.stop();
 
-  /* 改对之后 → 提示消失、请求发出 */
-  reqs.length = 0;
-  page.on('request', onReq);
-  await page.fill('#f-to', await dayOffset(-1));
-  await page.waitForTimeout(900);
-  page.off('request', onReq);
-
-  assert.ok(!(await msg.isVisible()), '区间合法后提示应消失');
-  assert.ok(reqs.filter((u) => u.includes('window=custom')).length > 0, '改对后应发出 custom 请求');
-  assertNoErrors('区间校验');
+  /* Esc 关弹层不能把焦点丢在已销毁的元素上 → 焦点回到区间框 */
+  const focused = await page.evaluate(() =>
+    document.activeElement ? document.activeElement.id : '');
+  assert.equal(focused, 'f-range', 'Esc 后焦点应回到区间框');
+  assertNoErrors('丢弃草稿');
 });
 
-test('用量窗口：选完日期立刻点预设（350ms 内）不会被残留的防抖翻回 custom', async () => {
+test('用量窗口：先点晚的再点早的 → 自动交换，不报错', async () => {
   resetErrors();
-  await gotoView('usage');
+  await resetUsage();
+
+  const reqs = watchStats();
+  await openRange();
+  const later = await dayOffset(-1);
+  const earlier = await dayOffset(-3);
+  await pickDay(later);      /* 第一次点 = 起点 */
+  await pickDay(earlier);    /* 第二次点 = 终点（更早）→ 自动交换 */
+  await page.click('#range-apply');
+  await page.waitForTimeout(900);
+  reqs.stop();
+
+  assert.equal(await rangeText(), daySlash(earlier) + ' - ' + daySlash(later),
+    '交换后应是早 → 晚');
+  assert.ok(!(await page.locator('#range-msg').isVisible()), '不该报错');
+
+  const last = reqs.filter((u) => u.includes('/api/stats')).pop() || '';
+  assert.ok(last.includes('window=custom'), '应发 custom 请求：' + last);
+  assert.ok(last.includes('from=' + earlier), 'from 应是交换后的早的一天：' + last);
+  assert.ok(last.includes('to=' + later), 'to 应是交换后的晚的一天：' + last);
+  assertNoErrors('交换起止');
+});
+
+test('用量窗口：手选出的区间正好等于 7 天 → 预设按下、请求用语义 window=7d', async () => {
+  resetErrors();
+  await resetUsage();
+
+  const reqs = watchStats();
+  await openRange();
+  const from = await dayOffset(-6);
+  const to = await dayOffset(0);
+  await pickDay(from);
+  await pickDay(to);
+  await page.click('#range-apply');
+  await page.waitForTimeout(900);
+  reqs.stop();
+
+  assert.deepEqual(await pressedPresets(), ['7d'], '7 天应处于按下态');
+  const last = reqs.filter((u) => u.includes('/api/stats')).pop() || '';
+  assert.ok(last.includes('window=7d'), '命中预设应发 window=7d：' + last);
+  assert.ok(!last.includes('from='), '命中预设不该带 from/to');
+  assertNoErrors('命中预设');
+});
+
+test('用量窗口：日历里保留期之外与未来的日子不可点', async () => {
+  resetErrors();
+  await resetUsage();
+  await openRange();
+
+  /* 未来：点「今天」跳到今天所在月，明天一定落在视图里 */
+  await page.click('#range-today');
+  await page.waitForTimeout(200);
+  const tomorrow = await dayOffset(1);
+  const t = page.locator('#range-grids .range-day[data-date="' + tomorrow + '"]');
+  assert.ok(await t.count() > 0, '明天应该在视图里');
+  assert.ok(await t.isDisabled(), '明天的日子应不可点');
+
+  /* 保留期之外：往前翻到那一天，它不可点；最早可选日可点 */
+  const tooEarly = await dayOffset(-90);
+  assert.ok(await showDayInCalendar(tooEarly), '应能翻到保留期之外的日子');
+  assert.ok(await page.locator('#range-grids .range-day[data-date="' + tooEarly + '"]').isDisabled(),
+    '保留期之外的日子应不可点');
+
+  const earliest = await dayOffset(-89);
+  assert.ok(await page.locator('#range-grids .range-day[data-date="' + earliest + '"]').count() > 0,
+    '最早可选日应该在视图里');
+  assert.ok(!(await page.locator('#range-grids .range-day[data-date="' + earliest + '"]').isDisabled()),
+    '最早可选日应可点');
+
+  await page.click('#range-cancel');
+  assertNoErrors('越界禁用');
+});
+
+test('用量窗口：框里显示的区间 == 后端返回桶覆盖的区间', async () => {
+  resetErrors();
+  await resetUsage();
+
+  const from = await dayOffset(-4);
+  const to = await dayOffset(-2);
+  await openRange();
+  await pickDay(from);
+  await pickDay(to);
+  await page.click('#range-apply');
+  await page.waitForTimeout(900);
+
+  /* 直接问后端同一段区间，比桶的首尾日期 —— 框里写的和后端算的必须一致 */
+  const stats = await getJSON('/api/stats?window=custom&from=' + from + '&to=' + to);
+  const buckets = stats.buckets || [];
+  assert.ok(buckets.length > 0, '应有桶');
+  const first = String(buckets[0].bucket_iso).slice(0, 10);
+  const lastB = String(buckets[buckets.length - 1].bucket_iso).slice(0, 10);
+  assert.equal(await rangeText(), daySlash(first) + ' - ' + daySlash(lastB),
+    '框里的区间应与后端桶的首尾一致');
+  assertNoErrors('区间与桶一致');
+});
+
+test('用量窗口：最早可选日那天能正常取数（前后端保留期常量没漂移）', async () => {
+  resetErrors();
+  await resetUsage();
+
+  const reqs = watchStats();
+  await openRange();
+  const earliest = await dayOffset(-89);
+  assert.ok(await showDayInCalendar(earliest), '应能翻到最早可选日');
+  await pickDay(earliest);          /* 起点 */
+  await page.click('#range-today');  /* 终点 = 今天（按钮顺带把视图跳回今天） */
+  await page.click('#range-apply');
+  await page.waitForTimeout(1500);
+  reqs.stop();
+
+  const all = reqs.filter((u) => u.includes('/api/stats'));
+  assert.ok(all.length > 0, '应发出请求');
+  const last = all[all.length - 1];
+  assert.ok(last.includes('from=' + earliest), '请求应带最早可选日：' + last);
+  /* 后端若因保留期不一致而 400，这里会因 errors 非空而红 */
+  assertNoErrors('最早可选日');
+});
+
+test('用量窗口：弹层开着时点预设 → 预设立即生效，草稿被丢弃', async () => {
+  resetErrors();
+  await resetUsage();
+
+  const reqs = watchStats();
+  await openRange();
+  await pickDay(await dayOffset(-3));   /* 选了起点，但还没点确定 */
   await page.click('.preset[data-window="7d"]');
-  await page.waitForTimeout(800);
+  await page.waitForTimeout(900);
+  reqs.stop();
 
-  const reqs = [];
-  const onReq = (r) => { if (r.url().includes('/api/stats')) { reqs.push(r.url()); } };
-  page.on('request', onReq);
-
-  /* 选一个日期 → 触发 350ms 防抖；**不等它**，立刻点预设。
-     修复前：防抖回调照样触发，把刚切好的 7d 翻回 custom（from/to 已被清空）
-     → 没有任何预设处于按下态 + 一条红色警告。 */
-  await page.fill('#f-from', await dayOffset(-3));
-  await page.click('.preset[data-window="7d"]');
-  await page.waitForTimeout(1200);   /* 等过 350ms 防抖窗口 */
-  page.off('request', onReq);
-
-  const pressed = await page.$$eval('.preset', (bs) =>
-    bs.filter((b) => b.getAttribute('aria-pressed') === 'true').map((b) => b.dataset.window));
-  assert.deepEqual(pressed, ['7d'], '7d 应仍处于按下态（不能被残留防抖翻回 custom）：' + pressed.join(','));
-
-  assert.ok(!(await page.locator('#range-msg').isVisible()), '不该出现区间警告');
+  assert.ok(await page.locator('#range-pop').isHidden(), '点预设后弹层应关闭');
+  assert.equal(await rangeText(),
+    daySlash(await dayOffset(-6)) + ' - ' + daySlash(await dayOffset(0)),
+    '框里应显示 7 天的区间');
+  assert.deepEqual(await pressedPresets(), ['7d'], '7 天应处于按下态');
 
   const last = reqs.filter((u) => u.includes('/api/stats')).pop() || '';
   assert.ok(last.includes('window=7d'), '最后一次请求应是 window=7d：' + last);
-  assert.ok(!reqs.some((u) => u.includes('window=custom')), '不该发出 custom 请求：' + reqs.join(' | '));
-  assertNoErrors('防抖竞态');
+  assert.ok(!last.includes('from='), '不该带 from/to');
+  assertNoErrors('弹层中点预设');
 });

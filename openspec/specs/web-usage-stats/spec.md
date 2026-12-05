@@ -287,9 +287,19 @@ The page MUST render a legible empty state when the selected window contains no 
 ### Requirement: the dashboard supports window switching, filtering and refresh
 The dashboard MUST let the user change the time window, filter by project, by provider and by model, and refresh manually.
 
-The dashboard MUST offer the window presets `today`, `yesterday`, `7d` and `30d`, and MUST additionally let the user pick an arbitrary start and end date. The preset named `90d` MUST NOT be offered as a button, because the arbitrary date range replaces it. The date range inputs MUST allow both the start date and the end date to be chosen, and the end date MUST be the **later** of the two.
+The dashboard MUST offer the window presets `today`, `yesterday`, `7d` and `30d`, and MUST additionally let the user pick an arbitrary start and end date. The preset named `90d` MUST NOT be offered as a button, because the arbitrary date range replaces it.
 
-Choosing a date range MUST replace the preset selection, and choosing a preset MUST clear the date range, so that exactly one window is ever in effect.
+The dashboard MUST present the date range in a single range control rather than in separate start and end inputs. The control MUST show the concrete dates of the interval currently in effect, formatted as `YYYY/MM/DD - YYYY/MM/DD`, and MUST show a single date when the start and the end fall on the same day. The control MUST be reachable and operable with the keyboard, and activating it MUST open a calendar panel.
+
+The calendar panel MUST let the user choose the start date and the end date by activating a day cell, MUST let the user navigate between months, and MUST preview the interval while a day is hovered once the start date has been chosen. Choosing the end date before the start date MUST swap the two dates rather than report an error.
+
+The panel MUST NOT apply the selection before the user confirms it. Cancelling the panel, pressing Escape or activating outside the panel MUST discard the selection entirely, leaving the interval in effect and the rendered view unchanged. Confirming the panel MUST apply the chosen interval, re-request the data and re-render the charts, the cards and the table.
+
+The presets MUST act as shortcuts for the range control rather than as a mode of their own. Selecting a preset MUST apply its interval immediately and MUST show that interval's concrete dates in the range control, and MUST NOT clear the range. Choosing a range that coincides with a preset MUST mark that preset as selected, so that the range control, the preset buttons and the requested window always agree.
+
+The requested window MUST be derived from the interval in effect: an interval that matches a preset MUST be requested with that preset's `window` value, and any other interval MUST be requested with `window=custom` carrying both dates. The data returned for a preset and for the equal custom interval MUST be identical.
+
+Days outside the range the telemetry retention period still covers, and days in the future, MUST NOT be selectable in the calendar panel.
 
 The dashboard MUST NOT poll for data on a timer. A data request MUST be issued when the user changes the window, applies a filter, clicks the refresh button, or brings the usage view back into view. When a filter or window changes, any in-flight data request MUST be cancelled so that a stale response cannot overwrite the newly selected view.
 
@@ -311,21 +321,57 @@ The refresh button MUST report the generation time of the data it currently disp
 - **WHEN** the dashboard is rendered
 - **THEN** no preset button for 90 days is present
 
-#### Scenario: selecting a date range requests that interval
-- **WHEN** the user picks a start date and an end date in the dashboard
+#### Scenario: the range control shows the interval in effect
+- **WHEN** the dashboard is rendered with the `7d` window in effect
+- **THEN** the range control shows the seven days ending today, formatted as `YYYY/MM/DD - YYYY/MM/DD`
+
+#### Scenario: a single-day interval is shown once
+- **WHEN** the dashboard is rendered with the `yesterday` window in effect
+- **THEN** the range control shows that single day, formatted as `YYYY/MM/DD`, without repeating the date
+
+#### Scenario: opening the calendar panel shows the interval in effect
+- **WHEN** the user activates the range control
+- **THEN** a calendar panel opens showing the days of the interval in effect, with the start and the end day marked
+
+#### Scenario: confirming the panel requests the chosen interval
+- **WHEN** the user chooses a start date and an end date in the calendar panel and confirms the panel
 - **THEN** the page re-requests the data with `window=custom` carrying both dates, and re-renders the charts, the cards and the table
 
-#### Scenario: choosing a date range replaces the preset selection
-- **WHEN** the user picks a start date and an end date
-- **THEN** no preset is marked as selected
+#### Scenario: cancelling the panel discards the selection
+- **WHEN** the user chooses a start date and an end date in the calendar panel and then cancels the panel
+- **THEN** the range control still shows the interval it showed before the panel was opened, no data request is issued, and the view is unchanged
 
-#### Scenario: choosing a preset clears the date range
-- **WHEN** the user picks a start date and an end date and then selects a preset
-- **THEN** the date inputs are empty and the next request carries the preset's window and no date range
+#### Scenario: pressing Escape discards the selection
+- **WHEN** the user chooses dates in the calendar panel and presses Escape
+- **THEN** the panel closes, the interval in effect is unchanged, and no data request is issued
 
-#### Scenario: the date range inputs are bounded by the retention period
-- **WHEN** the dashboard is rendered
-- **THEN** the date inputs refuse a start or end date outside the range the telemetry retention period still covers, and refuse an end date in the future
+#### Scenario: choosing the end date before the start date swaps them
+- **WHEN** the user chooses a later day first and an earlier day second in the calendar panel
+- **THEN** the earlier day becomes the start of the interval and the later day becomes its end, and no error is reported
+
+#### Scenario: choosing a range that coincides with a preset requests that preset's window
+- **WHEN** the user chooses in the calendar panel exactly the seven days ending today and confirms the panel
+- **THEN** the page re-requests the data with `window=7d` and carries no date range
+
+#### Scenario: choosing a range that coincides with a preset marks it as selected
+- **WHEN** the user chooses in the calendar panel exactly the seven days ending today and confirms the panel
+- **THEN** the preset for 7 days is marked as selected
+
+#### Scenario: selecting a preset shows its interval in the range control
+- **WHEN** the user selects the `30d` preset
+- **THEN** the range control shows the thirty days ending today, and the page re-requests the data with `window=30d`
+
+#### Scenario: selecting a preset does not clear the range
+- **WHEN** the user has chosen a custom interval and then selects a preset
+- **THEN** the range control shows the preset's interval rather than becoming empty, and the next request carries the preset's window and no date range
+
+#### Scenario: the calendar panel refuses days outside the retention period
+- **WHEN** the user opens the calendar panel
+- **THEN** days earlier than the earliest day the telemetry retention period still covers, and days later than today, are not selectable
+
+#### Scenario: the range control is operable with the keyboard
+- **WHEN** the user reaches the range control with the keyboard and activates it
+- **THEN** the calendar panel opens, and pressing Escape closes it and returns the focus to the range control
 
 #### Scenario: the project filter is applied
 - **WHEN** the user types a project filter value and applies it

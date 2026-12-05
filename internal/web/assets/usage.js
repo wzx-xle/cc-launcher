@@ -21,6 +21,12 @@
 
   var SVG_NS = 'http://www.w3.org/2000/svg';
 
+  /* 日期区间的纯逻辑（无 DOM 依赖，在 rangedate.js 里，**必须先加载**）。
+   *
+   * 拆出去是为了能进 node 单测：区间框里显示的日期必须和实际请求的数据区间
+   * 一致，而这件事在界面上看不出来，只有断言能守住。 */
+  var rd = window.CCL.rangedate;
+
   /* 四类 token 的系列定义。颜色按固定槽位分配（不随筛选重排）。 */
   var SERIES = [
     { key: 'input',          label: '输入',     color: 'var(--series-1)' },
@@ -30,8 +36,13 @@
   ];
 
   var state = {
-    window: '7d',      /* today / yesterday / 7d / 30d / custom */
-    from: '',          /* 仅 custom：YYYY-MM-DD（含端点的本地日历日） */
+    /* 生效中的区间 —— **唯一真源**：两个具体日期（含端点的本地日历日）。
+     *
+     * 为什么不再有 state.window：预设不再是"另一种模式"，而是"另一组日期的
+     * 取法"。预设由区间**反推**得出（见 syncPresets / buildQuery），所以
+     * 「框里显示的日期」「按下的按钮」「发出的请求参数」永远同源，不会出现
+     * "框里写着 A、图表是 B"这种漂移。 */
+    from: '',
     to: '',
     project: '',
     provider: '',
@@ -39,11 +50,6 @@
     trendAsTable: false,
     data: null
   };
-
-  /* 遥测数据的保留期（天）—— 必须与后端一致：
-   * cmd/cc-launcher/serve.go 的 retentionDays 与 internal/web 的 retentionDays。
-   * 区间含首尾两天 → 最早可选日 = 今天 - (RETENTION_DAYS - 1)。 */
-  var RETENTION_DAYS = 90;
 
   var inflight = null;   /* 当前在途请求的 AbortController */
   var resizeTimer = null;
@@ -62,18 +68,6 @@
    * 再 load() 一次（值是空，结果无害，但白白多打一次接口）。
    */
   var timers = {};
-
-  /* 自定义区间的防抖计时器（两个日期框共用一个：先选起、再选止只打一次接口）。
-   *
-   * **必须在模块作用域** —— applyWindow（点预设）要能掐掉它。放在 bind() 闭包里
-   * 的话，applyWindow 结构上就拿不到：用户选完日期 350ms 内点预设，防抖回调照样
-   * 触发，把已经切好的预设窗口翻回 custom（from/to 已被清空）→ 图表是预设的数据，
-   * 却没有一个预设处于按下态，还挂一条红色警告。 */
-  var rangeTimer = null;
-
-  function cancelRangePending() {
-    if (rangeTimer) { clearTimeout(rangeTimer); rangeTimer = null; }
-  }
 
   /* ------------------------------------------------------------------ */
   /* 小工具                                                               */
@@ -203,40 +197,32 @@
   /* 取数                                                                 */
   /* ------------------------------------------------------------------ */
 
-  /* ---------------- 自定义日期区间 ---------------- */
+  /* ------------------------------------------------------------------ */
+  /* 日期区间                                                             */
+  /* ------------------------------------------------------------------ */
 
-  /* dayStr 把 Date 写成**本地**日历日的 YYYY-MM-DD。
+  /* today 返回今天的本地日历日。
    *
-   * 不能用 toISOString()：那是 UTC，本地时间在东八区的早上 8 点前会差一天
-   * —— 选「今天」结果请求的是昨天。 */
-  function dayStr(d) {
-    var p = function (n) { return (n < 10 ? '0' : '') + n; };
-    return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
-  }
-
-  function todayStr() { return dayStr(new Date()); }
-
-  /* shiftDay 按日历日加减（setDate 自己处理跨月/跨年） */
-  function shiftDay(str, days) {
-    var parts = str.split('-');
-    var d = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
-    d.setDate(d.getDate() + days);
-    return dayStr(d);
-  }
+   * 每次调用都重算：**跨零点了还开着的页面必须跟着走**（否则"今日"的语义会
+   * 停在昨天）。日历的边界（最早可选日 / 今天）也靠它。 */
+  function today() { return rd.todayStr(new Date()); }
 
   /* validateRange 返回空串（合法）或就地提示的中文说明。
    *
    * 与后端 parseCustomRange 的判据**逐条对齐**（缺参 / 起止颠倒 / 终点在未来 /
    * 超出保留期）。前端这层是为了少一次往返、提示更即时；**后端校验才是契约
-   * 边界** —— 两边判据不一致时以 mismatch 为 bug，不是"前端放宽"。 */
+   * 边界** —— 两边判据不一致时以 mismatch 为 bug，不是"前端放宽"。
+   *
+   * 正常路径走不到这里（日历里越界日不可点、终点早于起点会自动交换），这是
+   * 兜底：万一有别的路径灌进来一个非法区间，别把注定 400 的请求打出去。 */
   function validateRange(from, to) {
     if (!from || !to) { return '请选择起始日期和结束日期'; }
     if (from > to) { return '起始日期不能晚于结束日期'; }
-    var today = todayStr();
-    if (to > today) { return '结束日期不能晚于今天（' + today + '）'; }
-    var earliest = shiftDay(today, -(RETENTION_DAYS - 1));
+    var t = today();
+    if (to > t) { return '结束日期不能晚于今天（' + t + '）'; }
+    var earliest = rd.earliestDay(t);
     if (to < earliest) {
-      return '遥测数据只保留 ' + RETENTION_DAYS + ' 天，结束日期不能早于 ' + earliest;
+      return '遥测数据只保留 ' + rd.RETENTION_DAYS + ' 天，结束日期不能早于 ' + earliest;
     }
     return '';
   }
@@ -247,33 +233,39 @@
     box.hidden = !msg;
   }
 
-  /* syncRangeBounds 给两个日期框写 min / max。
+  /* renderRangeText 把生效区间写进区间框。
    *
-   * min = 今天 - 89 天（保留期）、max = 今天；`to` 的 min 跟着 `from` 联动 ——
-   * 选了起始日之后，结束日就不该再能选到它之前。原生控件会直接拒绝越界的输入。 */
-  function syncRangeBounds() {
-    var today = todayStr();
-    var earliest = shiftDay(today, -(RETENTION_DAYS - 1));
-    var from = $('f-from');
-    var to = $('f-to');
-    from.min = earliest;
-    from.max = today;
-    to.min = from.value || earliest;
-    to.max = today;
+   * 框里显示的是**具体日期**而不是"7 天"这种标签 —— 用户要能一眼看出图表覆盖
+   * 的是哪一段。预设只是快捷方式，不是另一套显示。 */
+  function renderRangeText() {
+    var text = rd.formatRange(state.from, state.to);
+    $('f-range-text').textContent = text || '—';
+    $('f-range').setAttribute('aria-label', '选择日期区间，当前 ' + (text || '未选择'));
   }
 
-  /* syncPresets 让预设按钮的按下态跟着 state.window 走；custom 时全部取消。 */
+  /* syncPresets 让预设按钮的按下态跟着**当前区间**走。
+   *
+   * 不是"state.window == 预设名"：区间是唯一真源，预设由区间反推
+   * （matchPreset）。手选出一个正好等于 7 天的区间时，"7 天"按钮自然按下。 */
   function syncPresets() {
+    var hit = rd.matchPreset(state.from, state.to, today());
     Array.prototype.forEach.call(document.querySelectorAll('.preset'), function (b) {
-      b.setAttribute('aria-pressed', b.dataset.window === state.window ? 'true' : 'false');
+      b.setAttribute('aria-pressed', b.dataset.window === hit ? 'true' : 'false');
     });
   }
 
   function buildQuery() {
     var p = new URLSearchParams();
-    p.set('window', state.window);
-    /* from / to 只在 custom 下发（后端对其它窗口一律忽略） */
-    if (state.window === 'custom') {
+    /* 命中预设 → 发语义 window（后端对四个预设与"同区间的 custom"完全等价，
+     * 见 internal/web/window_test.go）；否则发 custom + 两个日期。
+     *
+     * 反过来为什么不一律发 custom：那样后端无法区分"用户选了 7 天"和"用户手选
+     * 了恰好 7 天"，响应里的 window 字段会永远是 custom —— 那是对外契约。 */
+    var hit = rd.matchPreset(state.from, state.to, today());
+    if (hit) {
+      p.set('window', hit);
+    } else {
+      p.set('window', 'custom');
       p.set('from', state.from);
       p.set('to', state.to);
     }
@@ -283,15 +275,287 @@
     return p.toString();
   }
 
+  /* ------------------------------------------------------------------ */
+  /* 日历弹层                                                             */
+  /* ------------------------------------------------------------------ */
+
+  /* 弹层状态：草稿与生效区间**分开**。
+   *
+   * 草稿 = 用户在弹层里正在选的东西，只有点「确定」才写回 state.from/to。
+   * 取消 / Esc / 点外面 = 整个丢弃，生效区间一个字都不动。 */
+  var pop = {
+    open: false,
+    viewMonth: '',   /* 左边那个月 'YYYY-MM' */
+    draftFrom: '',
+    draftTo: '',
+    picking: 'from', /* 'from' → 正在选起点；'to' → 正在选终点；'done' → 两端都定了 */
+    hover: ''        /* 悬停的日期（预览用） */
+  };
+
+  /* narrowScreen 判定是否单月视图。
+   *
+   * 双月在 <640px 下每格不足 24px，触控目标过小 → 单月，翻页步长也跟着变。 */
+  function narrowScreen() {
+    return !!(window.matchMedia && window.matchMedia('(max-width: 640px)').matches);
+  }
+
+  /* monthsShown 返回当前显示的月份（宽屏 2 个，窄屏 1 个）。 */
+  function monthsShown() {
+    var step = narrowScreen() ? 1 : 2;
+    var out = [];
+    for (var i = 0; i < step; i++) { out.push(rd.addMonths(pop.viewMonth, i)); }
+    return out;
+  }
+
+  /* openPop 打开日历弹层。
+   *
+   * 草稿 = 当前生效区间；视图定位到区间两端里较早的那个月（见下）。 */
+  function openPop() {
+    pop.draftFrom = state.from;
+    pop.draftTo = state.to;
+    pop.picking = 'from';
+    pop.hover = '';
+    /* 视图左月 = 区间两端里**较早**的那个月 → 终点一定落在视野里
+     * （区间最多跨 3 个月，跨 3 个月时终点仍可能在视野外 → 那时才出现
+     * 「跳到终点」按钮）。 */
+    var m1 = rd.monthOf(state.from);
+    var m2 = rd.monthOf(state.to);
+    pop.viewMonth = (m1 && m2 && m1 <= m2) ? m1 : (m1 || m2 || rd.monthOf(today()));
+    pop.open = true;
+    $('range-pop').hidden = false;
+    $('f-range').setAttribute('aria-expanded', 'true');
+    renderPop();
+    /* 焦点进弹层：落在**起点**那一格（用户接着改的多半是起点）；
+     * 起点不可见/不存在时退到第一个可选的日子。 */
+    var anchor = $('range-pop').querySelector('.range-day[data-date="' + pop.draftFrom + '"]');
+    if (!anchor) { anchor = $('range-pop').querySelector('.range-day:not(:disabled)'); }
+    if (anchor) { anchor.focus(); }
+  }
+
+  /* closePop 关闭弹层并**丢弃草稿**（生效区间不动）。
+   *
+   * restoreFocus 为真时把焦点还给区间框 —— Esc 关闭后焦点不能丢在已销毁的
+   * 弹层里（那样键盘用户就"消失"了）。 */
+  function closePop(restoreFocus) {
+    pop.open = false;
+    pop.draftFrom = '';
+    pop.draftTo = '';
+    pop.hover = '';
+    $('range-pop').hidden = true;
+    $('f-range').setAttribute('aria-expanded', 'false');
+    if (restoreFocus) { $('f-range').focus(); }
+  }
+
+  /* applyDraft 把草稿写回生效区间并取数（点「确定」）。 */
+  function applyDraft() {
+    if (!pop.draftFrom || !pop.draftTo) { return; }
+    state.from = pop.draftFrom;
+    state.to = pop.draftTo;
+    closePop(false);
+    renderRangeText();
+    syncPresets();
+    load();
+  }
+
+  /* renderPop 重建弹层内容（月份标题 + 日历网格 + 提示行）。 */
+  function renderPop() {
+    /* 重建 DOM 会把焦点丢到 body —— 先记住焦点在哪一天，重建后放回去
+     * （键盘用户点完一个日期还要继续 Tab / 方向键）。 */
+    var focusedDate = '';
+    var act = document.activeElement;
+    if (act && act.getAttribute && act.getAttribute('data-date')) {
+      focusedDate = act.getAttribute('data-date');
+    }
+
+    var months = monthsShown();
+
+    var heads = $('range-months');
+    heads.textContent = '';
+    months.forEach(function (m) {
+      heads.appendChild(el('div', 'range-month', rd.monthLabel(m)));
+    });
+
+    var host = $('range-grids');
+    host.textContent = '';
+    months.forEach(function (m) {
+      host.appendChild(renderMonth(m));
+    });
+
+    /* 「跳到终点」：终点不在可见月份里时才出现（保留期 90 天，区间最长能跨
+     * 3 个月，双月视图装不下两端）。 */
+    var jump = $('range-jump');
+    var visible = months.indexOf(rd.monthOf(pop.draftTo)) >= 0;
+    jump.hidden = visible || !pop.draftTo;
+    if (!jump.hidden) { jump.textContent = '跳到终点'; }
+
+    $('range-hint').textContent = popHint();
+    paintDays();
+
+    if (focusedDate) {
+      var again = $('range-pop').querySelector('.range-day[data-date="' + focusedDate + '"]');
+      if (again) { again.focus(); }
+    }
+  }
+
+  /* popHint 提示行：告诉用户现在在选哪一端，以及可选范围。 */
+  function popHint() {
+    var t = today();
+    var earliest = rd.earliestDay(t);
+    if (pop.picking === 'from') { return '选起始日期 · 最早 ' + earliest; }
+    if (pop.picking === 'to') { return '选结束日期 · 最晚 ' + t; }
+    return '最早可选 ' + earliest + ' · 最晚 ' + t;
+  }
+
+  /* renderMonth 渲染一个月的日历网格。
+   *
+   * 每个日子是一个 button（带 data-date / aria-label），越界的日子 disabled
+   * —— 直接不可点，而不是点了再报错。 */
+  function renderMonth(monthStr) {
+    var cal = el('div', 'range-cal');
+    ['一', '二', '三', '四', '五', '六', '日'].forEach(function (d) {
+      cal.appendChild(el('div', 'range-dow', d));
+    });
+    var t = today();
+    rd.monthGrid(monthStr).forEach(function (cell) {
+      var date = cell.date;
+      /* 补白格（不属于本月的那些日子）只是**占位**：不显示数字、不可点、
+       * 对辅助技术隐藏。
+       *
+       * 为什么不可点：双月并排时，补白格会让同一个日子在两个网格里各出现
+       * 一次（"12-01" 既在 11 月网格的末尾、也在 12 月网格的开头）—— 点哪
+       * 一个说不清，键盘用户还会 Tab 到两份重复的日子。要选上个月最后一天，
+       * 翻页就是了。 */
+      if (!cell.inMonth) {
+        var pad = el('button', 'range-day');
+        pad.type = 'button';
+        pad.disabled = true;
+        pad.setAttribute('aria-hidden', 'true');
+        cal.appendChild(pad);
+        return;
+      }
+      var day = el('button', 'range-day', String(Number(date.slice(8, 10))));
+      day.type = 'button';
+      day.setAttribute('data-date', date);
+      var parts = date.split('-');
+      day.setAttribute('aria-label',
+        parts[0] + '年' + Number(parts[1]) + '月' + Number(parts[2]) + '日');
+      if (!rd.isSelectable(date, t)) {
+        day.disabled = true;
+      } else {
+        day.addEventListener('click', onDayClick);
+        day.addEventListener('mouseenter', onDayHover);
+        day.addEventListener('mouseleave', onDayLeave);
+      }
+      cal.appendChild(day);
+    });
+    return cal;
+  }
+
+  /* paintDays 只改日期格的**高亮状态**，不重建 DOM。
+   *
+   * 为什么：重建会把鼠标底下的元素换掉，mouseleave 永远不再触发 → 悬停预览
+   * 会"卡"在最后一次 hover 的区间上。 */
+  function paintDays() {
+    var t = today();
+    var cells = document.querySelectorAll('#range-grids .range-day');
+    Array.prototype.forEach.call(cells, function (day) {
+      var date = day.getAttribute('data-date');
+      day.className = 'range-day';
+      if (date === pop.draftFrom) {
+        /* 起点 = 实心，终点 = 描边 —— 形状也区分，不只靠颜色 */
+        day.classList.add('edge', 'from');
+        day.setAttribute('aria-selected', 'true');
+      } else if (date === pop.draftTo) {
+        day.classList.add('edge', 'to');
+        day.setAttribute('aria-selected', 'true');
+      } else {
+        day.removeAttribute('aria-selected');
+        if (pop.draftFrom && pop.draftTo && date > pop.draftFrom && date < pop.draftTo) {
+          day.classList.add('in-range');
+        } else if (pop.picking === 'to' && pop.draftFrom && pop.hover) {
+          /* 还没点终点：预览"起点 → 悬停日"这一段 */
+          var lo = pop.hover < pop.draftFrom ? pop.hover : pop.draftFrom;
+          var hi = pop.hover < pop.draftFrom ? pop.draftFrom : pop.hover;
+          if (date > lo && date < hi) { day.classList.add('preview'); }
+        }
+      }
+      if (date === t) { day.classList.add('today'); }
+    });
+  }
+
+  /* onDayClick 选一个日子。
+   *
+   * 第一次点 = 起点，第二次点 = 终点；**终点早于起点时自动交换** —— 用户点错
+   * 顺序不是在表达"我要一个非法区间"，交换比报错好（design D7）。 */
+  function onDayClick(e) {
+    var date = e.currentTarget.getAttribute('data-date');
+    if (pop.picking === 'from') {
+      pop.draftFrom = date;
+      pop.picking = 'to';
+      pop.hover = '';
+    } else if (date < pop.draftFrom) {
+      pop.draftTo = pop.draftFrom;
+      pop.draftFrom = date;
+      pop.picking = 'done';
+    } else {
+      pop.draftTo = date;
+      pop.picking = 'done';
+    }
+    renderPop();
+  }
+
+  function onDayHover(e) {
+    var date = e.currentTarget.getAttribute('data-date');
+    if (pop.hover === date) { return; }
+    pop.hover = date;
+    paintDays();
+  }
+
+  function onDayLeave() {
+    if (!pop.hover) { return; }
+    pop.hover = '';
+    paintDays();
+  }
+
+  /* shiftView 翻页：一次翻 2 个月（宽屏）/ 1 个月（窄屏），保持并排的两个月连续。 */
+  function shiftView(n) {
+    var step = narrowScreen() ? 1 : 2;
+    pop.viewMonth = rd.addMonths(pop.viewMonth, n * step);
+    renderPop();
+  }
+
+  /* onTodayClick 「今天」：跳到今天所在月，并把今天当作当前待选端。 */
+  function onTodayClick() {
+    var t = today();
+    pop.viewMonth = rd.monthOf(t);
+    if (pop.picking === 'from') {
+      pop.draftFrom = t;
+      pop.picking = 'to';
+    } else if (t < pop.draftFrom) {
+      pop.draftTo = pop.draftFrom;
+      pop.draftFrom = t;
+      pop.picking = 'done';
+    } else {
+      pop.draftTo = t;
+      pop.picking = 'done';
+    }
+    renderPop();
+  }
+
+  /* onJumpClick 「跳到终点」：把视图挪到终点所在月。 */
+  function onJumpClick() {
+    if (!pop.draftTo) { return; }
+    pop.viewMonth = rd.monthOf(pop.draftTo);
+    renderPop();
+  }
+
   function load() {
     /* 区间不合法时**不发请求**：就地提示，等用户改对。
      * 这一层挡在所有取数入口（刷新 / 切回视图 / 改筛选）前面 —— 否则点一下
      * 「刷新」就会把一个注定 400 的区间打出去。 */
-    if (state.window === 'custom') {
-      var msg = validateRange(state.from, state.to);
-      setRangeMsg(msg);
-      if (msg) { return; }
-    }
+    var msg = validateRange(state.from, state.to);
+    setRangeMsg(msg);
+    if (msg) { return; }
     /* 取消在途请求：窗口 / 筛选变了以后，迟到的旧响应不得覆盖当前视图 */
     if (inflight) { inflight.abort(); }
     var ctrl = new AbortController();
@@ -737,19 +1001,18 @@
   /* 事件绑定                                                             */
   /* ------------------------------------------------------------------ */
 
-  /* applyWindow 切预设：**清空日期区间** —— 预设与自定义区间互斥，任何时刻只有
-   * 一个窗口生效（后端 from/to 只在 custom 下有意义，但前端状态也要一致，
-   * 否则「点预设后日期框还留着上次选的日期」会让人以为区间还在生效）。 */
+  /* applyWindow 点预设：**立即生效**，并把该预设对应的具体日期填进区间框。
+   *
+   * 预设不是"另一种模式"，而是区间框的快捷方式 —— 点完框里立刻能看出这段
+   * 区间是哪几天（"7 天"到底是哪 7 天，不用猜）。 */
   function applyWindow(w) {
-    /* 掐掉还没触发的区间防抖 —— 否则它 350ms 后会把刚切好的预设翻回 custom */
-    cancelRangePending();
-    state.window = w;
-    state.from = '';
-    state.to = '';
-    $('f-from').value = '';
-    $('f-to').value = '';
+    var r = rd.resolvePreset(w, today());
+    if (!r) { return; }
+    state.from = r.from;
+    state.to = r.to;
+    closePop(false);
     setRangeMsg('');
-    syncRangeBounds();
+    renderRangeText();
     syncPresets();
     load();
   }
@@ -761,33 +1024,43 @@
   }
 
   function bind() {
+    /* 初始区间 = 7 天（与后端的默认窗口一致）。
+     *
+     * 先算出来再渲染：区间框里第一眼就该有一段具体日期，而不是一个空的框。 */
+    var init = rd.resolvePreset('7d', today());
+    state.from = init.from;
+    state.to = init.to;
+    renderRangeText();
+    syncPresets();
+
     Array.prototype.forEach.call(document.querySelectorAll('.preset'), function (b) {
       b.addEventListener('click', function () { applyWindow(b.dataset.window); });
     });
 
-    /* 自定义区间：改**任一**日期 → 切到 custom（预设全部取消按下态），防抖
-     * 350ms 后取数 —— 与三个筛选框同一套节奏。两个日期框共用一个计时器：
-     * 先选起、再选止，只该打一次接口。 */
-    function onRangeInput() {
-      cancelRangePending();
-      rangeTimer = setTimeout(function () {
-        rangeTimer = null;
-        state.window = 'custom';
-        state.from = $('f-from').value;
-        state.to = $('f-to').value;
-        syncPresets();
-        syncRangeBounds();
-        load();   /* 区间不合法时 load 内部就地提示、不发请求 */
-      }, 350);
-    }
-    ['f-from', 'f-to'].forEach(function (id) {
-      var input = $(id);
-      /* 原生日期控件：picker 选完既触发 input 也触发 change；两处都绑，
-       * 防抖会把重复折叠成一次。 */
-      input.addEventListener('input', onRangeInput);
-      input.addEventListener('change', onRangeInput);
+    /* 区间框：点开 / 收起日历弹层 */
+    $('f-range').addEventListener('click', function () {
+      if (pop.open) { closePop(true); } else { openPop(); }
     });
-    syncRangeBounds();
+    $('range-apply').addEventListener('click', applyDraft);
+    $('range-cancel').addEventListener('click', function () { closePop(true); });
+    $('range-today').addEventListener('click', onTodayClick);
+    $('range-jump').addEventListener('click', onJumpClick);
+    $('range-prev').addEventListener('click', function () { shiftView(-1); });
+    $('range-next').addEventListener('click', function () { shiftView(1); });
+
+    /* 点弹层外面 = 取消（丢弃草稿）。
+     *
+     * **必须在 capture 阶段判断**：日历格子被点后会**重建 DOM**（renderPop），
+     * 重建完那个格子元素就从文档里摘掉了 —— 等 click 冒泡到 document 时
+     * contains(e.target) 已经是 false → 误判成"点在弹层外面"→ 弹层自己
+     * 关掉，用户刚点的那一天白点了（实测：点第一下日历，弹层就没了）。
+     *
+     * capture 阶段跑在目标元素的处理器**之前**，元素还在 DOM 里，判断可靠。 */
+    document.addEventListener('click', function (e) {
+      if (!pop.open) { return; }
+      if ($('range-field').contains(e.target)) { return; }
+      closePop(false);
+    }, true);
 
     $('refresh').addEventListener('click', function () { load(); });
 
@@ -845,11 +1118,17 @@
       if (resizeTimer) { clearTimeout(resizeTimer); }
       resizeTimer = setTimeout(function () {
         if (state.data) { render(state.data); }
+        /* 窄屏 ↔ 宽屏切换时弹层显示的月份数变了（单月 ↔ 双月）→ 重渲染 */
+        if (pop.open) { renderPop(); }
       }, 160);
     });
 
     document.addEventListener('keydown', function (e) {
-      if (e.key === 'Escape') { hideTip(); }
+      if (e.key === 'Escape') {
+        hideTip();
+        /* Esc 关弹层并把焦点还给区间框 —— 焦点不能丢在已销毁的弹层里 */
+        if (pop.open) { closePop(true); }
+      }
     });
   }
 

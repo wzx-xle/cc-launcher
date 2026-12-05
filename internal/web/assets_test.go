@@ -104,6 +104,7 @@ func TestAssets_AllServed(t *testing.T) {
 	cases := map[string]string{
 		"app.js":       "application/javascript",
 		"usage.js":     "application/javascript",
+		"rangedate.js": "application/javascript",
 		"providers.js": "application/javascript",
 		"claude.js":    "application/javascript",
 		"sessions.js":  "application/javascript",

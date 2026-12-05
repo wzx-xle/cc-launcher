@@ -187,14 +187,19 @@ html, body {
   outline: 2px solid var(--series-1);
   outline-offset: 1px;
 }
-/* 自定义日期区间：两个日期框**不参与**三个文本筛选框的平分（flex: 0 0 auto），
- * 否则五个控件一起分，文本筛选框会被挤到只剩标签。
- * 宽度写死 em：原生日期控件的内容宽是确定的，给个确定值，窄屏下也不会撑破筛选行。 */
-.filters .field.date {
+/* 日期区间框（usage-range-picker change）：一个框显示当前生效区间的具体日期。
+ *
+ * 不参与三个文本筛选框的平分（flex: 0 0 auto）—— 否则四个控件一起分，
+ * 文本筛选框会被挤到只剩标签。宽度给确定值：区间文本长度固定
+ * （"2026/11/28 - 2026/12/04"），窄屏下也不会撑破筛选行。 */
+.filters .range-field {
+  position: relative;
   flex: 0 0 auto;
-  min-width: 0;
 }
-.filters input[type="date"] {
+.filters .range-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   font: inherit;
   font-size: 13px;
   color: var(--text-primary);
@@ -202,12 +207,181 @@ html, body {
   border: 1px solid var(--border);
   border-radius: 6px;
   padding: 4px 8px;
-  width: 9.5em;
-  min-width: 0;
+  cursor: pointer;
+  min-width: 13.5em;
 }
-.filters input[type="date"]:focus-visible {
+.filters .range-btn:hover { background: var(--hover-wash); }
+.filters .range-btn:focus-visible {
   outline: 2px solid var(--series-1);
   outline-offset: 1px;
+}
+.range-icon {
+  width: 14px;
+  height: 14px;
+  flex: 0 0 auto;
+  fill: none;
+  stroke: var(--text-secondary);
+  stroke-width: 1.2;
+  stroke-linecap: round;
+}
+.range-text {
+  flex: 1 1 auto;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.range-caret {
+  flex: 0 0 auto;
+  font-size: 10px;
+  color: var(--text-secondary);
+}
+
+/* ---------- 日历弹层 ---------- */
+
+.range-pop {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  width: max-content;
+  max-width: min(560px, calc(100vw - 24px));
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+}
+/* **必须带 [hidden]** —— 上面的 display:flex 是作者样式，优先级压过 UA 的
+ * [hidden]{display:none}，不显式写这一条弹层就永远显着（挂在筛选行下面）。
+ * （同 .filters .clear[hidden] / .sidebar[hidden] / .view[hidden] 的坑） */
+.range-pop[hidden] { display: none; }
+.range-pop-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.range-nav {
+  flex: 0 0 auto;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  font: inherit;
+  font-size: 14px;
+  line-height: 1;
+  color: var(--text-secondary);
+  background: var(--page);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  cursor: pointer;
+}
+.range-nav:hover { background: var(--hover-wash); }
+.range-months {
+  display: flex;
+  gap: 14px;
+  flex: 1 1 auto;
+  justify-content: center;
+}
+.range-month {
+  min-width: 8em;
+  font-size: 12px;
+  text-align: center;
+  color: var(--text-secondary);
+}
+.range-jump {
+  flex: 0 0 auto;
+  font: inherit;
+  font-size: 12px;
+  color: var(--series-1);
+  background: transparent;
+  border: 0;
+  padding: 2px 4px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.range-jump:hover { background: var(--hover-wash); }
+
+.range-grids {
+  display: flex;
+  gap: 14px;
+}
+.range-cal {
+  display: grid;
+  grid-template-columns: repeat(7, 28px);
+  gap: 2px;
+}
+.range-dow {
+  font-size: 11px;
+  line-height: 20px;
+  text-align: center;
+  color: var(--text-muted);
+}
+.range-day {
+  width: 28px;
+  height: 26px;
+  padding: 0;
+  font: inherit;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.range-day:hover:not(:disabled) { background: var(--hover-wash); }
+.range-day:focus-visible {
+  outline: 2px solid var(--series-1);
+  outline-offset: -2px;
+}
+/* 区间内的一段：淡底色。起点 / 终点：**形状也区分**，不只靠颜色 ——
+ * 起点实心、终点描边。单看颜色分不出"哪天是头、哪天是尾"（区间里两端的
+ * 日子长得一模一样，用户只能靠数格子猜）。 */
+.range-day.in-range { background: var(--hover-wash); }
+.range-day.edge.from {
+  background: var(--series-1);
+  color: #fff;
+  font-weight: 600;
+}
+.range-day.edge.to {
+  background: transparent;
+  color: var(--series-1);
+  font-weight: 600;
+  box-shadow: inset 0 0 0 2px var(--series-1);
+}
+/* 悬停预览（还没点终点时的那一段） */
+.range-day.preview {
+  background: var(--hover-wash);
+  color: var(--text-secondary);
+}
+/* 今天：数字底下一个小圆点（不用 box-shadow —— 终点也要用 box-shadow 描边） */
+.range-day.today::after {
+  content: '';
+  display: block;
+  width: 3px;
+  height: 3px;
+  margin: 1px auto 0;
+  border-radius: 50%;
+  background: var(--text-secondary);
+}
+.range-day:disabled {
+  color: var(--text-muted);
+  opacity: 0.35;
+  cursor: default;
+}
+
+.range-pop-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+.range-hint {
+  flex: 1 1 auto;
+  font-size: 12px;
+  color: var(--text-secondary);
 }
 /* 区间不合法时的就地提示：独占一行（flex-basis 100%），不挤筛选框。
  * 配色沿用已有的错误色（.hint.err 那对），不新造颜色。 */
@@ -474,7 +648,9 @@ tbody tr:last-child td { border-bottom: 0; }
 @media (max-width: 640px) {
   .wrap { padding: 14px 12px 36px; }
   .filters input[type="text"] { width: 7.5em; }
-  .filters input[type="date"] { width: 8.5em; }
+  .filters .range-btn { min-width: 11.5em; }
+  /* 弹层右对齐：左对齐在窄屏上会顶出视口右缘 */
+  .range-pop { left: auto; right: 0; }
   .kpi .value { font-size: 19px; }
 }
 
