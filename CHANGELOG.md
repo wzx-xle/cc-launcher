@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.28.0] - 2026-12-05 — usage-custom-range-tooltip + usage-range-picker
+
 ### Features
 - **日期区间合成一个框：框里直接显示当前生效的具体日期**（`2026/11/29 - 2026/12/05`），点开是**自写的双月日历弹层**（起止日都可选）
   - **为什么**：以前预设生效时两个日期框是**空的**、自定义生效时四个预设按钮**全是灰的** —— 用户永远看不到当前图表覆盖哪一段日期，想知道"我现在看的是哪 7 天"只能靠猜。现在框里始终写着具体日期
@@ -25,6 +27,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   - **整桶全 0 退化成一行「无用量」**：一行都不渲染的话气泡里只剩日期标题，看起来像坏了
   - **会话数与词元是两个独立的量**（词元按 `captured_at` 归桶、会话数按 `started_at` 归桶）—— 某桶有词元但会话数为 0 完全可能（跨天 session），那种情况隐藏这一行是对的
 
+### Fix
+- **小时骨架按日历小时推进**（夏令时日的桶会撞车）：回拨日（01:00 出现两次）用 `Add(time.Hour)` 这种**绝对时长**会依次产出两个 "01:00" —— key 撞车、数值重复一遍；前拨日（02:00 不存在）骨架只剩 23 个桶，而 web 的补齐逻辑见不足 24 个就补 —— 补出来的末桶与已有末桶撞名且恒为 0。改成**按日历小时推进**，且 key / label / iso 由**日历字段**拼（Go 对不存在的本地时刻会归一化成相邻时刻，用归一化后的值拼 key 会再撞一次）。两种夏令时日现在都稳定出 24 个 key 唯一的桶
+  - **跨天 + hour 区间在导出层直接报错**（原先会静默产出 48 个桶 / 24 个唯一 key 的错数据）—— hour 的桶 key 只有钟点，跨天必然互相覆盖
+- **点预设没掐掉区间的防抖计时器**：`rangeTimer` 声明在 `bind()` 闭包里，`applyWindow` 结构上就拿不到它。选完日期 350ms 内点预设 → 防抖回调照样触发，把刚切好的预设翻回 custom（`from`/`to` 已被清空）→ 图表是预设的数据，却没有任何预设处于按下态，还挂一条红色警告。`rangeTimer` 提到模块作用域、`applyWindow` 里 `clearTimeout`
+  - ⚠️ **这条防抖后来整个删掉了**（`usage-range-picker` change 把区间改成"点确定才生效"，不再有 350ms 防抖）—— 记在这里是因为它确实是本版修过的真实缺陷
+
 ### Refactor
 - **`internal/stats` 的窗口模型从"最近 N 天（至今）"扩成"任意区间 `[since, until)`"**：`Query` 新增 `Since` / `Until` / `BucketKind` 三个字段，**零值语义各自明确**（`Since` 零值 = 按 `Buckets` 推导；`Until` 零值 = **无上界**、不是 now；`BucketKind` 空 = 按旧规则推导）
   - **为什么 `Until` 零值是"无上界"而不是 now**：CLI 的 `ccl stats --day N` 必须逐字不变。现路径的 SQL 只有 `>=`，把零值解释成 now 等于给 CLI 悄悄加了个上界 —— `captured_at` 略晚于请求时刻的行（时钟漂移 / 未来时间戳）会被剔除，属于行为变化
@@ -32,12 +40,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   - **`bucketSkeleton` 按区间生成**，末桶由 `until-1ms` 定位；日桶**逐日用 `AddDate` 推进**（不用 24h 除法 —— 本地时区跨夏令时首末午夜差 N×24h ± 1h，旧实现靠 `math.Round` 兜这个偏差，新路径从根上没有偏差）
   - **桶粒度不再由桶数反推**（`N == 1 → hour`）：今日 / 昨日 / 单日区间用小时桶，多日区间用日桶 —— "昨日"是 24 个小时桶但只有 1 个日历日，反推规则给不出正确答案
   - `CountSessionsInWindow` 同步尊重显式 `Since` / `Until`（签名不变）—— 自定义区间的"会话数"必须也带上界，否则区间外的 session 会被算进去，与明细行数对不上
-
-### Compatibility
-- **用量页筛选行的两个原生日期输入框换成一个区间框按钮**（`#f-from` / `#f-to` → `#f-range`）—— 只影响页面自身的交互；**`/api/stats` 的参数、响应、错误码零改动**，CLI `ccl stats` 也不受影响
-- **`GET /api/stats` 新增 `window=today` / `yesterday` / `custom`（+ `from` / `to`）**；`24h` 与 `90d` **继续合法**（`24h` 与 `today` 同窗口，`90d` 等价于整个保留期）—— `/api/stats` 是对外接口，已有局域网消费者可能还在用，保留的成本是零
-- `from` / `to` 在非 `custom` 窗口下**一律忽略**（多带参数不 400）
-- `ccl stats --day N` 的 CLI 语义**完全不变**（N 仍限 1..90，仍是"最近 N 天含今天"）
 
 ### Tests
 - **`internal/web/jstest/rangedate.test.mjs`（新增，23 条）**：日期区间的纯逻辑（无 DOM 依赖 → 直接进 node 单测）：四个预设解析成具体区间、区间反查预设（命中 / 不命中 / **昨天的"7 天"不是今天的"7 天"**）、日历日加减跨月跨年闰年、`2026-02-30` 这种不存在的日期被拒、保留期边界（最早可选 = 今天 - 89 天）、格式化（单日不重复日期）、月历网格（周一起头 / 行数按需不硬凑 6 周 / 本月格子首尾是 1 号与最后一天）
@@ -47,10 +49,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   - **"遍历点一遍所有按钮"那条必须跳过 disabled 的按钮** —— 日历里越界的日子是 disabled 的，Playwright 点它会一直等到超时
 - **`internal/stats/range_test.go`（新增）**：昨日出 24 个小时桶且**无今天的桶**；自定义区间出区间内日桶、**无区间外的桶**；单日区间出小时桶；区间外的活动不进 totals；**`Until` 零值时无上界**（一条未来时间戳的 metric 在 CLI 路径照样计入、显式 `Until=now` 时被排除 —— 这条是"别把零值悄悄解释成 now"的回归网）
   - **夏令时两条回归**（`America/New_York`）：回拨日 01:00 出现两次、前拨日 02:00 不存在 —— 小时骨架必须**按日历小时**推进且 key 由日历字段拼（Go 对不存在的本地时刻会归一化成相邻钟点，用归一化后的值拼 key 会撞出重复桶）；跨天 + hour 区间在导出层直接报错（hour 的桶 key 只有钟点，跨天必然互相覆盖）
-  - **前端防抖竞态**：选完日期 350ms 内点预设，不能被残留的区间防抖翻回 custom（`rangeTimer` 提到模块作用域，`applyWindow` 里 `clearTimeout`）
+  - **前端防抖竞态**（本版修过，随后随区间框改造**整个删除**）：选完日期 350ms 内点预设，不能被残留的区间防抖翻回 custom —— 这条防抖与它对应的 e2e 用例在 `usage-range-picker` change 里已随"点确定才生效"的交互一起删掉
 - **`internal/web/server_test.go`**：`from` / `to` 的合法用例（区间正确、桶落在区间内、totals 不含区间外数据）+ 八种非法用例（缺参 / 格式非法 / 不存在的日期 / 起止颠倒 / 终点在未来 / 超出保留期）；`24h` 与 `today` 桶边界逐个相同；`90d` 仍合法；非 custom 窗口忽略 `from`/`to`；保留期边界（今天 - 89 天）合法
-- **e2e（`internal/web/e2e/console.test.mjs`）新增 5 条 + 改 1 条**：气泡总词元在首行且加粗、零值行不出现、数值右边缘 / 名称左边缘对齐（`boundingBox` 差值 < 1px）；占比图气泡（共用 `showTip`）同样三列对齐；整桶全 0 退化成「无用量」；预设集合是今日/昨日/7 天/30 天且没有 90 天、日期框 min/max 受保留期约束；选区间发 `window=custom&from&to` 且预设全部取消、点预设清空日期；区间不合法时**不发请求**并就地提示
+- **e2e（`internal/web/e2e/console.test.mjs`）新增 5 条 + 改 1 条**：气泡总词元在首行且加粗、零值行不出现、数值右边缘 / 名称左边缘对齐（`boundingBox` 差值 < 1px）；占比图气泡（共用 `showTip`）同样三列对齐；整桶全 0 退化成「无用量」；预设集合是今日/昨日/7 天/30 天且没有 90 天；选区间发 `window=custom&from&to`
+  - **⚠️ 其中三处描述的是"两个原生日期框"时代的形态，已随 `usage-range-picker` change 改写**：日期框的 `min`/`max` 约束 → 改成**日历里越界日不可点**；"点预设清空日期" → 改成**点预设把具体日期填进区间框**；"区间不合法时不发请求并就地提示" → **整条删除**（现在越界日不可点、终点早于起点自动交换，产生不出非法区间）
   - **改的那条**是"悬停柱子给出全部明细"：零值行现在整行不渲染，断言从"六个名字全在"改成**按 API 数据推导期望行名后逐行比对**（合成种子的 `cache_creation` 恒为 0，正好是零值行不渲染的现成验证）
+
+### Compatibility
+- **用量页筛选行的两个原生日期输入框换成一个区间框按钮**（`#f-from` / `#f-to` → `#f-range`）—— 只影响页面自身的交互；**`/api/stats` 的参数、响应、错误码零改动**，CLI `ccl stats` 也不受影响
+- **`GET /api/stats` 新增 `window=today` / `yesterday` / `custom`（+ `from` / `to`）**；`24h` 与 `90d` **继续合法**（`24h` 与 `today` 同窗口，`90d` 等价于整个保留期）—— `/api/stats` 是对外接口，已有局域网消费者可能还在用，保留的成本是零
+- `from` / `to` 在非 `custom` 窗口下**一律忽略**（多带参数不 400）
+- `ccl stats --day N` 的 CLI 语义**完全不变**（N 仍限 1..90，仍是"最近 N 天含今天"）
+
+### OpenSpec
+- **归档 `usage-custom-range-tooltip` change**（`openspec/changes/archive/2026-12-04-usage-custom-range-tooltip/`）：`web-usage-stats` spec **改写 3 条**（"the dashboard exposes a JSON stats endpoint" —— 新增 `window=today` / `yesterday` / `custom`（+ `from` / `to`）与保留期校验；"the dashboard supports window switching, filtering and refresh" —— 预设集合与自定义日期区间；"the dashboard page renders the usage overview" —— 气泡排版）；`time-buckets` spec **改写 2 条**（任意区间 `[since, until)` 的桶骨架与粒度）
+  - **MODIFIED 写的是整条新版本**（不是改动那几行）—— 归档是整条替换，delta 里没提到的旧场景会被**静默吞掉**（2026-11-30 实测过）。归档后已 diff 主 spec：那三条 requirement 场景数 **15/10/11 → 24/13/17**（+18，原 36 个场景一个没丢）
+- **归档 `usage-range-picker` change**（`openspec/changes/archive/2026-12-05-usage-range-picker/`）：`web-usage-stats` spec **改写 1 条**（"the dashboard supports window switching, filtering and refresh" —— 两个原生日期框换成**一个区间框**、预设与区间由互斥改成"同一组日期的两种取法"、点「确定」才生效、越界日不可点）
+  - 归档后已 diff 主 spec：那条 requirement 场景数 **17 → 26**（+9），整个 spec **81 → 90**（差值精确吻合），**26 个场景逐条比对一条没被吞**
+  - **design 里有 4 条是实现时才定的**（初稿没写，靠真浏览器才发现）：日历补白格**不可点**（双月并排时同一个日子会在两个网格里各出现一次）；"点外面=取消"必须在 **capture 阶段**判断（点格子后重建 DOM → click 冒泡到 document 时 `e.target` 已不在文档 → 弹层会自己关掉、刚点的日子白点）；弹层视图定位到区间两端里**较早**的那个月（否则终点可能在视野外）；e2e 每个用例开头**重载页面**（生效区间是页面级状态，不重载会写出假的断言）
 
 ## [0.27.0] - 2026-12-04 — drop-cost-rename-token + bucket-column-tokens + usage-trend-combo-exact-filter + web-url-multi-host + usage-filter-clear-and-no-auto-refresh
 
