@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fix
+- **用量看板的占比分解不再出现「未知」且 0 词元的行**（实测 7 天窗口的「按模型占比」里有一行 `未知  tokens=0  share=0.000%`）
+  - **根因**：占位符「未知」与"零词元的会话"撞在一起 —— 库里所有 `model` 为空的 session 都只有 `claude_code.session.count` 一条 metric、**零词元**（它们启动了但没消耗任何词元；model 属性是跟着 `token.usage` 上报的，没有 token 就永远没有 model）。这些 session 在占比分解里聚成一个 0% 的「未知」项 → 0 词元的分组对分子分母都贡献 0，信息量为零，只是占一行版面 + 一个前 8 名的名额
+  - **修法**：`internal/web/server.go` 的 `sharesFrom` 丢掉**「未知」且词元数为 0** 的项（三个维度共用这一处 → project / provider / model 行为一致）
+  - **⚠️ 刻意**只丢这一类，另外两种**保留**：
+    - **「未知」+ >0 词元** → 保留。实测 **90 天窗口的 provider 维度里「未知」带着 7.4 亿词元（25.8%）** —— 那是没走 ccl 启动的会话（provider / cwd 为空）的用量，全落进占位符桶。按名字隐藏的话，可见占比之和会从 100% 掉到 74%，用户以为数据丢了
+    - **具名 + 0 词元** → 保留。实测 90 天窗口里的 `test-prov` / `minimax-m3-stliu14` 说的是"这个 provider 在窗口内出现过、只是没消耗词元"，是真信息
+  - **不影响**：会话明细表里的 0 词元 session 仍然显示（真实会话，`totals.sessions` 与明细行数一一对应的契约依赖它们）；`group=model` 的分组行仍包含那个空模型桶（spec 说"one row per distinct model"）
+
+### Tests
+- **`internal/web/server_test.go`**：新增 `TestAPI_ShareUnknownZeroTokenDropped`（零词元的「未知」被丢 / 具名零词元项留着 / 占比之和仍是 1 / 会话数与明细行数不受影响）与 `TestAPI_ShareUnknownWithTokensKept`（**带词元的「未知」仍在** —— 防后来的人把条件改成按名字过滤）
+- **变异测试验证新测试真的有效**：① 把条件改成按名字隐藏「未知」→ `TestAPI_ShareUnknownWithTokensKept` **变红**；② 把条件改成丢掉所有零词元项 → `TestAPI_ShareUnknownZeroTokenDropped` **变红**；还原后均变绿
+- **真实数据只读验证**：7 天窗口的 models 里「未知」消失、90 天窗口的 projects 里「未知」消失、90 天窗口的 providers 里「未知」（7.4 亿词元 / 25.8%）仍在、具名零词元项仍在
+
+### OpenSpec
+- **新增 `share-unknown-zero-row` change**（`openspec/changes/share-unknown-zero-row/`）：`web-usage-stats` spec 改写 "the dashboard exposes a JSON stats endpoint" —— 补上占位符的裁剪规则与 3 个场景（零词元的「未知」被丢 / 带词元的「未知」仍报告 / 具名零词元项仍报告）
+
 ## [0.28.1] - 2026-12-06 — session-model-not-erased
 
 ### Fix

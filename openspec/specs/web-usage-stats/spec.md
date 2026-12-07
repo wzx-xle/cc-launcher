@@ -102,6 +102,9 @@ An unknown `window` or `group` value MUST be rejected with `400`.
 When `window` is `custom`, the endpoint MUST reject with `400` a request whose `from` or `to` is missing, is not a real calendar date in `YYYY-MM-DD` form, names a `from` later than the `to`, names a `to` in the future, or spans more calendar days than the telemetry retention period allows — the interval's `to` MUST NOT be earlier than the earliest day still covered by the retention period. The rejection message MUST state which of these conditions was violated.
 
 The response MUST contain: `window`, `since`, `group_by`, `generated_at`, a `totals` object, a `sessions` array, a `buckets` array, and three share breakdowns (`projects`, `providers` and `models`) each carrying a name, token total, and the token share of the window.
+A share breakdown MUST NOT carry an entry named `未知` when that entry's token total is zero. The name is a placeholder standing for usage that could not be attributed to a dimension value; with no tokens there is nothing to attribute, and showing the placeholder next to real entries suggests unattributed usage that does not exist.
+
+The placeholder MUST still be reported when its token total is greater than zero, because unattributed usage is itself a fact the reader needs. An entry whose name is a real dimension value MUST still be reported even when its token total is zero, because it states that the dimension was present in the window without consuming tokens.
 
 Every filter MUST apply to the `buckets` array as well as to `sessions` and `totals`, because the buckets are rendered as the trend chart beside those rows, and a chart that does not follow the filter the rows follow is misleading. The filter applied to the buckets MUST be the same filter the session rows are subject to.
 
@@ -211,6 +214,17 @@ The endpoint MUST open the database read-only and MUST NOT block the daemon's wr
 #### Scenario: the endpoint reads without blocking the daemon
 - **WHEN** the daemon is writing metrics while a client requests `GET /api/stats`
 - **THEN** the request succeeds and returns promptly, with no lock contention error
+#### Scenario: the unknown placeholder is dropped when it carries no tokens
+- **WHEN** a client requests `GET /api/stats` and the entry that would carry the unknown-dimension placeholder has a token total of zero
+- **THEN** none of the response's `projects`, `providers` or `models` arrays holds an entry named `未知`
+
+#### Scenario: the unknown placeholder is reported when it carries tokens
+- **WHEN** a client requests `GET /api/stats` and sessions ran whose provider, model or working directory was never recorded
+- **THEN** the response's `providers` array holds an entry named `未知` carrying those sessions' token total and share
+
+#### Scenario: a named dimension with no tokens is still reported
+- **WHEN** a client requests `GET /api/stats` and a provider was present in the window without consuming any tokens
+- **THEN** the response's `providers` array holds an entry for that provider, with a token total of zero
 
 ### Requirement: the dashboard page renders the usage overview
 `GET /ui` MUST serve a self-contained HTML page that renders, from the JSON endpoint:

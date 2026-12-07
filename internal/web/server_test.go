@@ -32,27 +32,7 @@ func makeTestDB(t *testing.T, path string) {
 	}
 	defer db.Close()
 
-	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS sessions (
-		id TEXT PRIMARY KEY,
-		started_at INTEGER NOT NULL,
-		ended_at INTEGER,
-		provider TEXT NOT NULL DEFAULT '',
-		provider_endpoint TEXT NOT NULL DEFAULT '',
-		cwd TEXT NOT NULL DEFAULT '',
-		model TEXT NOT NULL DEFAULT ''
-	)`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS metrics (
-		id INTEGER PRIMARY KEY AUTOINCREMENT,
-		session_id TEXT NOT NULL,
-		name TEXT NOT NULL,
-		value REAL NOT NULL,
-		labels TEXT NOT NULL DEFAULT '{}',
-		captured_at INTEGER NOT NULL
-	)`); err != nil {
-		t.Fatal(err)
-	}
+	createTestSchema(t, db)
 
 	now := time.Now().UnixMilli()
 	rows := []struct {
@@ -95,12 +75,97 @@ func makeTestDB(t *testing.T, path string) {
 	}
 }
 
+// createTestSchema 造 telemetry.db 的表结构（sessions / metrics）。
+func createTestSchema(t *testing.T, db *sql.DB) {
+	t.Helper()
+	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS sessions (
+		id TEXT PRIMARY KEY,
+		started_at INTEGER NOT NULL,
+		ended_at INTEGER,
+		provider TEXT NOT NULL DEFAULT '',
+		provider_endpoint TEXT NOT NULL DEFAULT '',
+		cwd TEXT NOT NULL DEFAULT '',
+		model TEXT NOT NULL DEFAULT ''
+	)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS metrics (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		session_id TEXT NOT NULL,
+		name TEXT NOT NULL,
+		value REAL NOT NULL,
+		labels TEXT NOT NULL DEFAULT '{}',
+		captured_at INTEGER NOT NULL
+	)`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// makeTestDBUnknownZero 造一份"零词元的空维度会话"形态的库。
+//
+// 三条 session：
+//   - s1: provider=minimax, cwd=/home/u/proj, model=MiniMax-M2 —— 具名 + 带词元
+//     （input 100 / output 10 / cacheRead 5）
+//   - s5: 无 provider / 无 cwd / 无 model，只有一条 claude_code.session.count
+//     （0 词元）→ 聚成「未知」桶且词元数为 0
+//   - s6: provider=test-prov, cwd=/home/u/proj2, model=Test-Model —— **具名**
+//     但 0 词元
+//
+// s5 与 s6 一起覆盖两种该区分开的形态：「未知 + 零词元」要丢，
+// 「具名 + 零词元」要留。
+func makeTestDBUnknownZero(t *testing.T, path string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	createTestSchema(t, db)
+
+	now := time.Now().UnixMilli()
+	insert := func(id, provider, cwd, model string) {
+		if _, err := db.Exec(`INSERT INTO sessions (id, started_at, provider, cwd, model)
+			VALUES (?, ?, ?, ?, ?)`, id, now, provider, cwd, model); err != nil {
+			t.Fatal(err)
+		}
+	}
+	insert("s1", "minimax", "/home/u/proj", "MiniMax-M2")
+	for _, tk := range []struct {
+		typ string
+		val float64
+	}{
+		{"input", 100}, {"output", 10}, {"cacheRead", 5},
+	} {
+		labels, _ := json.Marshal(map[string]string{"type": tk.typ, "model": "MiniMax-M2"})
+		if _, err := db.Exec(`INSERT INTO metrics (session_id, name, value, labels, captured_at)
+			VALUES (?, 'claude_code.token.usage', ?, ?, ?)`, "s1", tk.val, string(labels), now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// s5：空维度 + 零词元；s6：具名 + 零词元 —— 两者都只有 session.count
+	insert("s5", "", "", "")
+	insert("s6", "test-prov", "/home/u/proj2", "Test-Model")
+	for _, id := range []string{"s5", "s6"} {
+		if _, err := db.Exec(`INSERT INTO metrics (session_id, name, value, labels, captured_at)
+			VALUES (?, 'claude_code.session.count', 1, '{}', ?)`, id, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // newTestServer 造一个 web.Server + mux（临时目录里的 token 文件与 db）。
 func newTestServer(t *testing.T) (*httptest.Server, *Server, string) {
 	t.Helper()
+	return newTestServerWithDB(t, makeTestDB)
+}
+
+// newTestServerWithDB 造一个 web.Server + mux，db 由 build 决定（临时目录里）。
+func newTestServerWithDB(t *testing.T, build func(*testing.T, string)) (*httptest.Server, *Server, string) {
+	t.Helper()
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "telemetry.db")
-	makeTestDB(t, dbPath)
+	build(t, dbPath)
 	tokenPath := filepath.Join(dir, TokenFileName)
 
 	srv, err := NewServer(Options{DBPath: dbPath, TokenPath: tokenPath})
@@ -506,6 +571,133 @@ func TestAPI_ProviderBreakdown(t *testing.T) {
 	}
 	if len(data.Models) != 3 {
 		t.Fatalf("models 应有 3 项, got %d", len(data.Models))
+	}
+}
+
+// TestAPI_ShareUnknownZeroTokenDropped 断言：**「未知」且词元数为 0 的占比项被丢掉**，
+// 而**具名**的零词元项仍然留着。
+//
+// 背景（share-unknown-zero-row change）：「未知」是"归因不出来"的占位符。
+// 实测本机遥测库里所有 model 为空的 session 都只有 claude_code.session.count
+// 一条 metric、零词元 → 它们在「按模型占比」里聚成一个 0% 的「未知」行，
+// 纯粹占版面。
+//
+// **丢的是"占位符 + 零词元"两个条件同时成立的那一类**：
+//   - 「未知」+ >0 词元 → 保留（那是没归因到 provider 的真实用量，provider
+//     维度实测占 25.88%）
+//   - 具名 + 0 词元 → 保留（"这个维度出现过、只是没消耗词元"是真信息）
+func TestAPI_ShareUnknownZeroTokenDropped(t *testing.T) {
+	ts, srv, _ := newTestServerWithDB(t, makeTestDBUnknownZero)
+	jar, _ := newJar()
+	client := &http.Client{Jar: jar}
+	resp, _ := client.Get(ts.URL + "/ui?token=" + srv.Token())
+	resp.Body.Close()
+
+	data := fetchStats(t, client, ts.URL+"/api/stats")
+
+	// 「未知」不该出现在任何一个占比数组里（三个维度都是空维度会话）
+	for _, dim := range []struct {
+		name string
+		rows []apiShare
+	}{
+		{"projects", data.Projects},
+		{"providers", data.Providers},
+		{"models", data.Models},
+	} {
+		for _, r := range dim.rows {
+			if r.Name == unknownLabel {
+				t.Errorf("%s 的占比里不该有零词元的「未知」: %+v", dim.name, dim.rows)
+			}
+		}
+	}
+
+	// 具名的零词元项要留着（s6：test-prov / proj2 / Test-Model）
+	kept := map[string]bool{}
+	for _, dim := range []struct {
+		name string
+		rows []apiShare
+	}{
+		{"projects", data.Projects},
+		{"providers", data.Providers},
+		{"models", data.Models},
+	} {
+		for _, r := range dim.rows {
+			if r.Tokens == 0 {
+				kept[dim.name+"/"+r.Name] = true
+			}
+		}
+	}
+	for _, want := range []string{"providers/test-prov", "projects/proj2", "models/Test-Model"} {
+		if !kept[want] {
+			t.Errorf("具名的零词元项应保留 %q: projects=%+v providers=%+v models=%+v",
+				want, data.Projects, data.Providers, data.Models)
+		}
+	}
+
+	// 占比之和仍是 1（丢 0 词元项不改变任何数字）
+	for _, dim := range []struct {
+		name string
+		rows []apiShare
+	}{
+		{"projects", data.Projects},
+		{"providers", data.Providers},
+		{"models", data.Models},
+	} {
+		var sum float64
+		for _, r := range dim.rows {
+			sum += r.TokenShare
+		}
+		if sum < 0.999 || sum > 1.001 {
+			t.Errorf("%s 的占比之和应为 1, got %v", dim.name, sum)
+		}
+	}
+
+	// 会话明细不受影响：零词元的 session 仍是真实会话，session 数与明细行数
+	// 一一对应的契约依赖它们（实测 7 天窗口 17 = 17）
+	if data.Totals.Sessions != 3 {
+		t.Errorf("totals.sessions 应为 3（窗口内有活动的会话数）, got %d", data.Totals.Sessions)
+	}
+	if len(data.Sessions) != 3 {
+		t.Errorf("明细行数应为 3, got %d", len(data.Sessions))
+	}
+}
+
+// TestAPI_ShareUnknownWithTokensKept 断言：**带词元的「未知」仍然出现在占比里**。
+//
+// 这是防"按名字过滤"的那条锁：实测 90 天窗口的 provider 维度里，「未知」带着
+// **25.88%（7.4 亿词元）** —— 没走 ccl 启动的会话全落进占位符桶。按名字隐藏的话，
+// 可见占比之和会从 100% 掉到 74%，用户以为数据丢了。
+//
+// 夹具 makeTestDB 的 s3（无 provider / 无 cwd / 无 model）带 115 词元 → 天然的
+// 「未知 + 有词元」形态。
+func TestAPI_ShareUnknownWithTokensKept(t *testing.T) {
+	ts, srv, _ := newTestServer(t)
+	jar, _ := newJar()
+	client := &http.Client{Jar: jar}
+	resp, _ := client.Get(ts.URL + "/ui?token=" + srv.Token())
+	resp.Body.Close()
+
+	data := fetchStats(t, client, ts.URL+"/api/stats")
+	for _, dim := range []struct {
+		name string
+		rows []apiShare
+	}{
+		{"projects", data.Projects},
+		{"providers", data.Providers},
+		{"models", data.Models},
+	} {
+		var found bool
+		for _, r := range dim.rows {
+			if r.Name == unknownLabel {
+				found = true
+				if r.Tokens <= 0 {
+					t.Errorf("%s 的「未知」应带词元, got tokens=%d", dim.name, r.Tokens)
+				}
+			}
+		}
+		if !found {
+			t.Errorf("%s 的占比里应有带词元的「未知」: %+v", dim.name, dim.rows)
+		}
 	}
 }
 

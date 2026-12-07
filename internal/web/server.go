@@ -707,6 +707,29 @@ func padHourlyBuckets(rows []apiBucket) []apiBucket {
 //
 // dim ∈ {"project","provider","model"}：决定取哪一列做分组名。
 // 口径与 CLI 一致——CLI 的 --by-provider 也是按该列分组的。
+//
+// **「未知」且词元数为 0 的项被丢掉**（share-unknown-zero-row change）。
+//
+// 「未知」是 orUnknown 给"归因不出来"的会话准备的**占位符**，不是维度值。
+// 实测（~/.cc-launcher/telemetry.db）：
+//
+//   - model 为空的 session 只有 claude_code.session.count 一条 metric、零词元
+//     —— 它们启动了但没消耗任何词元；model 属性是跟着 token.usage 上报的，
+//     没有 token 就永远没有 model → 「未知」在这里是**诚实的标签**
+//   - 但 0 词元的分组对占比的分子分母都贡献 0，在"占比"这个语境下信息量为零
+//     → 画出来只是占一行版面 + 一个前 8 名的名额（renderShare 只画前 8 行）
+//
+// **为什么不是"按名字隐藏「未知」"**：实测 90 天窗口的 provider 维度里，
+// 「未知」带着 **25.88%（7.4 亿词元）** —— 那是没走 ccl 启动的会话的用量，
+// 全落进了占位符桶。按名字隐藏 → 可见占比之和从 100% 掉到 74%。
+//
+// **为什么不是"丢掉所有零词元的项"**：具名的零词元项（实测 90 天窗口的
+// `test-prov` / `minimax-m3-stliu14`）说的是"这个 provider 在窗口内出现过、
+// 只是没消耗词元"，是真信息，要留。
+//
+// 丢的是**聚合之后**的一项：多个空名 session 会聚成同一个「未知」桶；只要
+// 桶里有任何一个 session 带词元，它就不是零词元，必须留着。逐行丢会把同名
+// 桶碎成两行「未知」。
 func sharesFrom(rows []stats.SessionStats, dim string, totals stats.SessionStats) []apiShare {
 	type agg struct {
 		tokens int64
@@ -734,6 +757,11 @@ func sharesFrom(rows []stats.SessionStats, dim string, totals stats.SessionStats
 	totalTokens := totals.InputTokens + totals.OutputTokens + totals.CacheCreate + totals.CacheRead
 	out := make([]apiShare, 0, len(byName))
 	for name, a := range byName {
+		// 「未知」+ 零词元 = 占位符没有可归因的用量 → 丢掉（理由见函数注释）。
+		// 具名的零词元项、以及带词元的「未知」都保留。
+		if name == unknownLabel && a.tokens == 0 {
+			continue
+		}
 		s := apiShare{Name: name, Tokens: a.tokens}
 		if totalTokens > 0 {
 			s.TokenShare = float64(a.tokens) / float64(totalTokens)
