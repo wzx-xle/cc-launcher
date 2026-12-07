@@ -7,7 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.28.2] - 2026-12-07 — share-unknown-zero-row + gofmt-comment-quotes
+
 ### Fix
+- **注释里的成对单引号不再被 gofmt 规范化成弯引号** → CI 的 gofmt 步骤变红
+  - Go 1.19+ 的 doc comment 规范化会把注释里的两个 ASCII 单引号 `''` 改写成弯引号 `”` —— 于是"我写的是 `''`、gofmt 说的是 `”`"，`gofmt -l` 永远列着这个文件。CI 的 go test job 里 gofmt 步骤因此变红（v0.28.1 的 release workflow 不含这一步，产物是好的；红的是 main 分支上的 CI run）
+  - 改法：注释里不写 `''`，改成"model 为空的行"这种描述性说法
+  - **不重打 v0.28.1 tag** —— gofmt 只影响注释、不影响二进制，release 产物与 tag 指向的 commit 内容一致；重打远端 tag 只会造成"tag 变了但已发布的 release 没变"的错位
 - **用量看板的占比分解不再出现「未知」且 0 词元的行**（实测 7 天窗口的「按模型占比」里有一行 `未知  tokens=0  share=0.000%`）
   - **根因**：占位符「未知」与"零词元的会话"撞在一起 —— 库里所有 `model` 为空的 session 都只有 `claude_code.session.count` 一条 metric、**零词元**（它们启动了但没消耗任何词元；model 属性是跟着 `token.usage` 上报的，没有 token 就永远没有 model）。这些 session 在占比分解里聚成一个 0% 的「未知」项 → 0 词元的分组对分子分母都贡献 0，信息量为零，只是占一行版面 + 一个前 8 名的名额
   - **修法**：`internal/web/server.go` 的 `sharesFrom` 丢掉**「未知」且词元数为 0** 的项（三个维度共用这一处 → project / provider / model 行为一致）
@@ -22,7 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - **真实数据只读验证**：7 天窗口的 models 里「未知」消失、90 天窗口的 projects 里「未知」消失、90 天窗口的 providers 里「未知」（7.4 亿词元 / 25.8%）仍在、具名零词元项仍在
 
 ### OpenSpec
-- **新增 `share-unknown-zero-row` change**（`openspec/changes/share-unknown-zero-row/`）：`web-usage-stats` spec 改写 "the dashboard exposes a JSON stats endpoint" —— 补上占位符的裁剪规则与 3 个场景（零词元的「未知」被丢 / 带词元的「未知」仍报告 / 具名零词元项仍报告）
+- **归档 `share-unknown-zero-row` change**（`openspec/changes/archive/2026-12-07-share-unknown-zero-row/`）：`web-usage-stats` spec 改写 "the dashboard exposes a JSON stats endpoint" —— 补上占位符的裁剪规则与 3 个场景（零词元的「未知」被丢 / 带词元的「未知」仍报告 / 具名零词元项仍报告）。归档后核对：场景数 24 → 27，**旧场景一条没丢**（MODIFIED 是整条替换，逐条比对过）
 
 ## [0.28.1] - 2026-12-06 — session-model-not-erased
 
