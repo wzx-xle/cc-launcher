@@ -124,6 +124,24 @@ async function count(sel) {
   return (await page.locator(sel).count());
 }
 
+/* colIndex 按**列名**给出某一列在 td 序列里的 0-based 索引。
+ *
+ * 为什么不能写死 `td:nth-child(3)` / `cells[1]`：按位置取列的断言在表**中间**
+ * 插一列时会**静默地去测另一列** —— 断言还在跑、还在绿，只是测的不是原来那列。
+ * 用量视图的会话明细表加「缓存占比」列时就吃过一次（Go 侧两处「取最后一列」
+ * 的断言滑到了新列上，CI 才红）。**列名是契约，位置不是。**
+ *
+ * 前置条件：`thead th` 与 `tbody td` 一一对应（无 colspan、body 行不以 th 开头）
+ * —— 两张表都满足（trash 表 body 是 td.w-check 打头，用量会话表全是 td）。
+ */
+async function colIndex(tableSel, label) {
+  const head = await page.$$eval(`${tableSel} thead th`,
+    (ths) => ths.map((t) => (t.textContent || '').trim()));
+  const i = head.indexOf(label);
+  assert.ok(i >= 0, `${tableSel} 没有「${label}」列（现有列：${head.join(' / ')}）`);
+  return i;
+}
+
 /* waitSidebarSynced 等前端的会话索引跟服务端对上。
  *
  * 为什么需要：删除操作的耗时随机器和数据量变 —— 演示数据里有个 **45MB**
@@ -571,8 +589,12 @@ test('用量趋势：筛选是精确匹配（provider 前缀不再命中别的 p
   await page.fill('#f-provider', 'minimax');
   await page.press('#f-provider', 'Enter');
   await page.waitForTimeout(1200);
-  const exact = await page.$$eval('#sessions tbody tr td:nth-child(3)', (tds) =>
-    [...new Set(tds.map((t) => t.textContent.trim()))].filter(Boolean));
+  const provIdx = await colIndex('#sessions table', '提供商');
+  const exact = await page.$$eval('#sessions tbody tr', (trs, n) =>
+    [...new Set(trs.map((tr) => {
+      const td = tr.querySelectorAll('td')[n];
+      return td ? td.textContent.trim() : '';
+    }))].filter(Boolean), provIdx);
   assert.deepEqual(exact, ['minimax'], 'provider=minimax 应只命中 minimax 本身，实际：' + exact.join(','));
 
   /* 前缀不再命中 —— 精确匹配的核心断言 */
@@ -789,8 +811,10 @@ test('会话视图：整项目删除（确认框要报 memory 文件数）', asy
   const projRow = page.locator('#sessions-trash tbody tr[data-kind="project"]').first();
   assert.ok(await projRow.count() > 0, '回收站里没有项目条目');
   const cells = await projRow.locator('td').allTextContents();
-  const projectText = (cells[1] || '').trim();
-  const titleText = (cells[2] || '').trim();
+  const projIdx = await colIndex('#sessions-trash', '项目');
+  const titleIdx = await colIndex('#sessions-trash', '标题');
+  const projectText = (cells[projIdx] || '').trim();
+  const titleText = (cells[titleIdx] || '').trim();
   assert.ok(projectText.length > 0, '项目条目的「项目」列是空的');
   assert.equal(titleText, '—', '项目条目的标题应该是「—」：' + titleText);
   assertNoErrors('整项目删除');

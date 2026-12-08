@@ -28,6 +28,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -1079,45 +1080,76 @@ func TestStatsTimeBuckets(t *testing.T) {
 		jsonOut := runStatsCapture(t, func() time.Time { return now }, []string{"--json", "--day", "7"})
 
 		// parse text:提取每桶 sessions / input_tokens / output_tokens / cache_create / cache_read
+		//
+		// **按列名定位,不写死 fields[N]**:写死位置在表**中间**插一列时会静默去读
+		// 另一列 —— 断言还在跑、还在绿,只是测的不是原来那列。本次加 CACHE_PCT 列时,
+		// 同文件的 i_ 与 internal/stats 两处"取最后一列"的断言就是这么滑掉的。
 		type textBucket struct {
 			label              string
 			sessions           int64
 			in, out, cre, read int64
 		}
 		var textBuckets []textBucket
+
+		// 表头行给出 列名 → 索引;要比对的列缺一不可。
+		colIdx := map[string]int{}
+		headerN := 0
 		for _, line := range strings.Split(textOut, "\n") {
-			// 跳过 header / note / TOTAL 行 / 窗口 header / 空行
-			trim := strings.TrimSpace(line)
-			if trim == "" || strings.HasPrefix(trim, "BUCKET") || strings.HasPrefix(trim, "(*") ||
-				strings.HasPrefix(trim, "TOTAL") || strings.HasPrefix(trim, "Window") ||
-				strings.HasPrefix(trim, "(no data") || strings.HasPrefix(trim, "STARTED") {
-				continue
+			if strings.HasPrefix(strings.TrimSpace(line), "BUCKET") {
+				hf := strings.Fields(line)
+				headerN = len(hf)
+				for i, f := range hf {
+					colIdx[f] = i
+				}
+				break
 			}
-			// 数据行:tab-separated,字段顺序:BUCKET SESSIONS IN OUT CACHE_CRE CACHE_READ TOTAL
-			// (7 个 field;TOTAL 是 humanize 数字合计列,不参与 numeric 比对)
+		}
+		if headerN == 0 {
+			t.Fatalf("没找到桶表表头:\n%s", textOut)
+		}
+		for _, want := range []string{"BUCKET", "SESSIONS", "IN", "OUT", "CACHE_CRE", "CACHE_READ"} {
+			if _, ok := colIdx[want]; !ok {
+				t.Fatalf("表头里没有 %s 列:\n%s", want, textOut)
+			}
+		}
+
+		// 数据行:首字段是 MM-DD(--day 7 的桶标签)。TOTAL / 注释 / 空行 / 窗口标题
+		// 都不是,靠首字段的形态识别,而不是靠"不在跳过名单里"。
+		dateRe := regexp.MustCompile(`^\d{2}-\d{2}$`)
+		plainIntRe := regexp.MustCompile(`^\d+$`)
+		for _, line := range strings.Split(textOut, "\n") {
 			fields := strings.Fields(line)
-			if len(fields) < 7 {
+			if len(fields) == 0 || !dateRe.MatchString(fields[0]) {
 				continue
 			}
-			// fields[0] = "MM-DD"
-			var sess, in, out, cre, read int64
-			if _, err := fmt.Sscanf(fields[1], "%d", &sess); err != nil {
-				continue
+			if len(fields) != headerN {
+				t.Fatalf("数据行字段数 %d ≠ 表头列数 %d(列数对不上,按列名取列也不可信):\n%s",
+					len(fields), headerN, line)
 			}
-			if _, err := fmt.Sscanf(fields[2], "%d", &in); err != nil {
-				continue
-			}
-			if _, err := fmt.Sscanf(fields[3], "%d", &out); err != nil {
-				continue
-			}
-			if _, err := fmt.Sscanf(fields[4], "%d", &cre); err != nil {
-				continue
-			}
-			if _, err := fmt.Sscanf(fields[5], "%d", &read); err != nil {
-				continue
+			// 这几列在文本侧是 humanize 过的(humanizeTokens),到 1000 就带 K/M/B 后缀;
+			// 而 fmt.Sscanf("1.00K", "%d", &v) **静默返回 v=1 且 err=nil**(实测),
+			// 拿 1 去比 JSON 的 1000 会得到一条与本用例无关的红。故这里要求纯整数,
+			// 不是纯整数就把原因明说出来,而不是继续解析或悄悄跳过这一行。
+			parse := func(col string) int64 {
+				raw := fields[colIdx[col]]
+				if !plainIntRe.MatchString(raw) {
+					t.Fatalf("列 %s 的值 %q 不是纯整数 —— 文本侧是 humanize 形态,"+
+						"本用例要求 fixture 的词元数 < 1000 才能与 JSON 精确比对\n行: %s",
+						col, raw, line)
+				}
+				var v int64
+				if _, err := fmt.Sscanf(raw, "%d", &v); err != nil {
+					t.Fatalf("列 %s 解析 %q 失败: %v", col, raw, err)
+				}
+				return v
 			}
 			textBuckets = append(textBuckets, textBucket{
-				label: fields[0], sessions: sess, in: in, out: out, cre: cre, read: read,
+				label:    fields[colIdx["BUCKET"]],
+				sessions: parse("SESSIONS"),
+				in:       parse("IN"),
+				out:      parse("OUT"),
+				cre:      parse("CACHE_CRE"),
+				read:     parse("CACHE_READ"),
 			})
 		}
 

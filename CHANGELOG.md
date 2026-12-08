@@ -15,6 +15,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   - **断言有效性用变异测试验过**：把这列输出成数字、把 `TOKENS` 输出成百分比、把这列从表头删掉，三种改法都会让测试变红（不是"跑着就算数"）
 - **本地验证口径与 CI 对齐**：`cmd/cc-launcher/smoke_test.go` 带 `//go:build smoke`，CI 跑 `go test -tags smoke ./...`，而本地习惯性的 `go test ./...` **静默跳过这一支**（连 "no tests to run" 都不报）—— 这次 CI 失败正是因为 smoke 那一支在本地从未跑过
 
+### Tests
+- **全仓扫了一遍"按位置取列"的断言，剩下的都改成按列名定位**（同一个坑在本次改动里已经踩了两次，这是第三次收尾）：
+  - `cmd/cc-launcher/smoke_test.go` 的 `j_text_and_json_consistency`：原来写死 `fields[1..5]` + `len(fields) < 7` + 注释"7 个 field"（加列后已是 8）。现在从表头行建 **列名 → 索引** 映射，缺的列直接 `Fatalf`；数据行靠首字段 `MM-DD` 形态识别（不再靠"不在跳过名单里"），并要求**行字段数 == 表头列数**（对不上说明解析不可信）
+  - 顺带堵掉一个**潜伏 bug**：这几列在文本侧是 `humanizeTokens` 过的，而实测 `fmt.Sscanf("1.00K", "%d", &v)` **静默返回 `v=1, err=nil`** —— fixture 一旦超过 999 词元，这条用例会拿 `1` 去比 JSON 的 `1000`，报一条与它无关的红。现在非纯整数直接 `Fatalf` 并说明原因，不再悄悄解析或跳过整行
+  - `internal/web/e2e/console.test.mjs` 新增 `colIndex(tableSel, label)`（按 `thead th` 的列名取索引），两处位置取列改用它：用量视图会话明细表的 `td:nth-child(3)`（提供商列）与回收站表的 `cells[1]` / `cells[2]`（项目 / 标题列）。这两处**没有表头契约兜底**（会话明细表只断言了"末列是缓存占比"，没钉列序）→ 中间插一列会静默测错
+  - **变异测试双向验过**：列名改掉 → 红且报错列出实际列名；**表中间插一列 → 仍绿**（位置取列在同样情况下必红）；值改错 → 红；humanize 形态 → 被闸门拦住并说清原因
+
 ## [0.29.0] - 2026-12-08 — usage-cache-ratio + provider-usage-summary
 
 ### Features
