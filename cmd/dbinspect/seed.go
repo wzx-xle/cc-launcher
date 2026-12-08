@@ -78,9 +78,15 @@ func seedTelemetry(dbPath string, days int) {
 			}{
 				{"claude_code.token.usage", "input", 1200 + float64(pi*100)},
 				{"claude_code.token.usage", "output", 300 + float64(pi*10)},
-				{"claude_code.token.usage", "cache_creation", 0},
-				{"claude_code.token.usage", "cache_read", 90000 + float64(d*1000)},
+				{"claude_code.token.usage", "cacheCreation", 0},
+				{"claude_code.token.usage", "cacheRead", 90000 + float64(d*1000)},
 			}
+			// **type 的取值必须与 Claude Code 实际上报的完全一致**（camelCase 的
+			// cacheRead / cacheCreation）—— 查询侧是按 JSON_EXTRACT(labels,
+			// '$.type') = 'cacheRead' 精确匹配的（internal/stats/query.go）。
+			// 写成 snake_case 的 cache_read 时那些 metric **一条都统计不到**：
+			// 缓存读取整项从看板上消失，趋势图也不再是"缓存占大头"的真实形状。
+			// 2026-12-07 实测：种子原本写的是 cache_read / cache_creation。
 			for _, m := range ms {
 				if m.value <= 0 {
 					continue

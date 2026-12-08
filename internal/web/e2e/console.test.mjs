@@ -388,6 +388,64 @@ test('用量趋势：单轴堆叠柱（没有 cost 线、没有右轴）', async
   assertNoErrors('趋势图渲染');
 });
 
+/* 有量的段至少 1px 高，且段与段之间不留缝。
+ *
+ * 为什么要有这条：
+ *   段与段之间原来留 2px 的表面缝，而缝是从**段自己的高度**里扣的 —— 真高不足
+ *   2px 的段（缓存读取上亿、输出只有几十万 → 输出真高 0.7px）会被缝整个吃掉
+ *   → 那一项**彻底不画**。读者扫一眼会以为那天没有输出 token（tooltip 里其实
+ *   有那个数）。所以规矩是：**有量就至少 1px**，而且**不留缝**（各段严丝合缝，
+ *   靠颜色分界）。
+ *
+ * 这条断言盯的是**渲染出来的段高**，不是段数 —— 老实现里被吃掉的段仍然在
+ * DOM 里（height=0），所以数段数抓不到它。 */
+test('用量趋势：有量的段至少 1px 高，且段间不留缝', async () => {
+  resetErrors();
+  await gotoView('usage');
+  await page.click('.preset[data-window="7d"]');
+  await page.waitForTimeout(800);
+  await ensureChartVisible();
+
+  const stats = await getJSON('/api/stats?window=7d');
+  const buckets = stats.buckets || [];
+
+  const bars = await page.$$eval('#trend .bar', (gs) => gs.map((g) => {
+    const segs = [...g.querySelectorAll('.seg')].map((s) => s.getBoundingClientRect());
+    const gaps = [];
+    for (let k = 1; k < segs.length; k++) {
+      gaps.push(segs[k - 1].top - segs[k].bottom);
+    }
+    return {
+      count: segs.length,
+      heights: segs.map((r) => r.height),
+      gaps,
+    };
+  }));
+  assert.equal(bars.length, buckets.length,
+    '柱子数应与桶数一致，实际 ' + bars.length + ' vs ' + buckets.length);
+
+  const KEYS = ['input', 'output', 'cache_creation', 'cache_read'];
+  let checked = 0;
+  for (let i = 0; i < buckets.length; i++) {
+    const nonZero = KEYS.filter((k) => (buckets[i][k] || 0) > 0).length;
+    assert.equal(bars[i].count, nonZero,
+      '第 ' + i + ' 桶（' + buckets[i].label + '）该有 ' + nonZero + ' 段，实际 ' + bars[i].count);
+    for (const h of bars[i].heights) {
+      assert.ok(h >= 0.99,
+        '第 ' + i + ' 桶（' + buckets[i].label + '）有一段只有 ' + h + 'px 高（有量就至少 1px）');
+      checked++;
+    }
+    /* 段与段之间不留缝（严丝合缝，靠颜色分界）。留 0.5px 的余量给浏览器
+       的亚像素取整。 */
+    for (const g of bars[i].gaps) {
+      assert.ok(g < 0.5,
+        '第 ' + i + ' 桶（' + buckets[i].label + '）的段间还有 ' + g + 'px 的缝（不该留缝）');
+    }
+  }
+  assert.ok(checked > 0, '一条段都没断言到（合成数据里没有有量的桶？）');
+  assertNoErrors('趋势图段高');
+});
+
 test('用量趋势：悬停柱子给出该桶的全部明细（不必精确落到某一段）', async () => {
   resetErrors();
   await gotoView('usage');

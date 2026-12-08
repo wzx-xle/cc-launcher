@@ -652,7 +652,7 @@
 
   /* ---------------- 趋势图（词元堆叠柱，单轴） ----------------------- */
 
-  var GAP = 2;            /* 段与段之间的表面缝（px） */
+  var MIN_SEG = 1;        /* 段高下限（px）：有量就至少 1px */
   var PAD = { l: 62, r: 14, t: 22, b: 26 };
   var PLOT_H = 230;       /* 绘图区高度 */
 
@@ -707,12 +707,40 @@
       var g = svg('g', { class: 'bar' });
       var segs = SERIES.filter(function (s) { return (b[s.key] || 0) > 0; });
       var top = plotBottom;
+
+      /* --- 每段的绘制高度 ---
+       *
+       * 真高 = (值 / 轴上限) × 绘图区高。真高不足 1px 的段（大盘子压小盘子：
+       * 缓存读取动辄上亿，输入/输出只有几千）**画出来只有一根发丝** → 读者
+       * 扫一眼会以为那天没有这项用量（tooltip 里其实有）。
+       * 实测：缓存读取 1.46 亿、输出 83 万的那根柱子里，输出段真高 0.82px。
+       *
+       * 所以：**有量就至少 1px**（MIN_SEG）。补齐带来的增量**从最大段借回来**
+       * —— 否则柱子的总高会超过真值（柱子比轴高、顶出绘图区）。借走的量不会
+       * 把最大段压到 1px 以下；真借不动时（所有段都 ~1px，说明这根柱子在整张
+       * 图里微不足道）就让它略高于真值。
+       */
+      var hs = segs.map(function (s) {
+        return Math.max((b[s.key] || 0) / maxTok * PLOT_H, MIN_SEG);
+      });
+      var trueH = 0;
+      segs.forEach(function (s) { trueH += (b[s.key] || 0) / maxTok * PLOT_H; });
+      var borrowed = hs.reduce(function (a, h) { return a + h; }, 0) - trueH;
+      if (borrowed > 0 && hs.length) {
+        var big = 0;
+        for (var k = 1; k < hs.length; k++) { if (hs[k] > hs[big]) { big = k; } }
+        hs[big] = Math.max(MIN_SEG, hs[big] - borrowed);
+      }
+
       segs.forEach(function (s, si) {
-        var v = b[s.key] || 0;
-        var h = (v / maxTok) * PLOT_H;
+        var h = hs[si];
         var segTop = cursor - h;
-        /* 非最底段从底部收 GAP —— 形成段间表面缝，段高不失真 */
-        var bottom = cursor - (si === 0 ? 0 : GAP);
+        /* 段与段之间**不留缝**：各段严丝合缝地摞上去，靠颜色分界。
+         *
+         * 以前留 2px 的表面缝，但缝是从**段自己的高度**里扣的 → 真高不足 2px
+         * 的段被整个吃掉、渲染成 0 高度（那一项彻底不画）。现在不留缝了，段高
+         * 就是它自己的高度（不足 1px 的由上面的下限抬到 1px，增量从最大段借）。 */
+        var bottom = cursor;
         var isTop = si === segs.length - 1;
         var rect = isTop
           ? roundedTopPath(x, segTop, barW, Math.max(0, bottom - segTop), 4)

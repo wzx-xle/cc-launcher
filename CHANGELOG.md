@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fix
+- **用量趋势图：段与段之间不再留缝；桶里有量的 token 类型现在一定会被画出来（至少 1px 高）**
+  - **症状**：**每一根柱子的「输出」段都不见了**。实测本机真实遥测库（7 天窗口，轴上限 2.32 亿）：12-01 的输出段真高 0.34px、12-03 是 0.77px、12-07 是 0.82px —— **全部渲染成 0 高度**。数据没丢（悬停气泡里四个分项都在），但扫一眼趋势图会得出"那天没有输出 token"的结论，而实际上有 82 万
+  - **根因**：段与段之间留了 2px 的"表面缝"，而**缝是从段自己的高度里扣的** → 渲染高度 = `真高 - 2px` → 真高不足 2px 的段**被缝整个吃掉**。根子其实是**共享的单轴刻度**：轴上限由最大的桶决定，小桶里非缓存的部分天然不到 1px，缝只是把"发丝细"变成了"彻底没有"（代码里那句"段高不失真"的注释是不准确的）
+  - **修法**：
+    - **不留缝了**：各段严丝合缝地摞上去，靠颜色分界（`GAP` 常量整个删掉）
+    - **有量就至少 1px**（`MIN_SEG`）—— 真高不足 1px 的段照样画
+    - **补齐的增量从最大段借回来** —— 否则柱子的总高会超过真值（柱子比轴高、顶出绘图区）。借走后柱高仍严格等于该桶的总词元 → **轴不失准**（实测柱高 230px = 绘图区高，分毫不差）
+- **`dbinspect seed` 的 type 标签改成 Claude Code 实报的 camelCase**（`cacheRead` / `cacheCreation`）—— 原来写的是 `cache_read` / `cache_creation`，而查询侧是 `JSON_EXTRACT(labels,'$.type') = 'cacheRead'` **精确匹配** → **那些 metric 一条都统计不到**：e2e 合成数据里缓存读取整项从看板上消失，趋势图也不是"缓存占大头"的真实形状。不修这条，本次要验的场景在 e2e 里**根本测不到**（第一次写完新测试，变异后仍然全绿，就是踩到了这个坑）
+
+### Tests
+- **`internal/web/e2e/console.test.mjs`**：新增「用量趋势：有量的段至少 1px 高，且段间不留缝」—— 每根柱子里渲染出的段数 == 该桶非零分项数、**每段高度 ≥ 1px**、**相邻两段之间无缝隙**（盯的是渲染高度不是段数：老实现里被吃掉的段仍在 DOM 里，只是 height=0，数段数抓不到）
+- **变异测试验证新测试真的有效**（两个方向）：① 去掉 1px 下限 + 缝改回固定 2px → 新用例**变红**（"第 0 桶（12-02）有一段只有 0px 高"）；② 只给高段留 2px 缝（各段仍 ≥1px）→ 新用例**变红**（"第 0 桶（12-02）的段间还有 2px 的缝"）
+- **全量 e2e 39/39 通过**（容器里跑，`bin/verify-console-e2e.sh`）—— 种子数据的形状变了（缓存读取终于被统计到），其他用例没因此红
+
+### OpenSpec
+- **新增 `trend-segment-min-height` change**（`openspec/changes/trend-segment-min-height/`）：`web-usage-stats` spec 改写 "the dashboard page renders the usage overview" —— 补上"非零的 token 类型 MUST 被画成一段且至少 1px 高""各段 MUST 连续不留缝""柱高 MUST 仍与总词元成正比"三条规则 + 1 个场景
+
 ## [0.28.2] - 2026-12-07 — share-unknown-zero-row + gofmt-comment-quotes
 
 ### Fix

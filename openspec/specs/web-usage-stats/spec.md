@@ -239,6 +239,7 @@ These elements MUST be rendered in the usage view of the console, which is one o
 The page's assets MUST be embedded in the binary (no network fetch of scripts or stylesheets from the internet). The charts MUST be drawn as inline SVG, with no charting library. The page MUST remain readable on a narrow viewport, with the data tables scrolling horizontally inside their own container rather than widening the page.
 
 The trend chart MUST show, on hover over a bar, the **complete breakdown of that time bucket** — the input, output, cache-creation and cache-read token counts, the bucket's total token count and its session count — in a single readout. Hovering MUST NOT require the pointer to land on one particular segment of a bar, and MUST NOT require the pointer to land on the bar itself rather than on the column the bar stands in.
+Every token type whose value in a bucket is greater than zero MUST be drawn as a segment of that bar, and such a segment MUST be at least one pixel tall. The segments of a bar MUST be drawn contiguously, with no gap between them. A segment whose proportional height is smaller than one pixel would otherwise be too thin to see against the segment below it, and the reader would then conclude that the bucket carries no such token type at all. The total height of a bar MUST remain proportional to the bucket's total token count.
 
 The readout MUST lead with the bucket's **total token count**, before the per-type breakdown, because that total is the number the bucket is read for. The readout MUST omit any row whose value is zero, so that a bucket with no cache-creation tokens shows no cache-creation row. A bucket whose every value is zero MUST be reported as such rather than as an empty readout. The readout MUST lay its values out in a column whose values are right-aligned with one another, and whose labels are left-aligned with one another, so that the numbers of consecutive rows line up.
 
@@ -297,6 +298,10 @@ The page MUST render a legible empty state when the selected window contains no 
 #### Scenario: the page does not scroll horizontally on a narrow viewport
 - **WHEN** the dashboard is viewed at a narrow viewport width
 - **THEN** the page body does not scroll horizontally; wide tables scroll inside their own container
+
+#### Scenario: a token type with a small value is still drawn
+- **WHEN** the user loads the dashboard and a bucket's cache-read count dwarfs its output count, so that the output segment's proportional height is smaller than one pixel
+- **THEN** the output segment is still drawn, with a height of at least one pixel
 
 ### Requirement: the dashboard supports window switching, filtering and refresh
 The dashboard MUST let the user change the time window, filter by project, by provider and by model, and refresh manually.
