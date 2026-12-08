@@ -149,6 +149,7 @@ func (s *Server) now() time.Time {
 //	DELETE /api/providers/{name}              删除 provider
 //	GET    /api/providers/{name}/quota        读额度（零网络）
 //	POST   /api/providers/{name}/quota/refresh 手动刷新额度（联网）
+//	GET    /api/providers/{name}/usage        读用量摘要（零网络）
 //	GET    /api/claude/files                  列出可编辑的 Claude 配置文件
 //	GET    /api/claude/file/{id}              读文件原文 + etag
 //	PUT    /api/claude/file/{id}              写文件（乐观锁）
@@ -180,6 +181,7 @@ func (s *Server) Mount(mux *http.ServeMux) {
 	mux.Handle("DELETE /api/providers/{name}", s.protect(writeGuard(http.HandlerFunc(s.handleAPIProviderDelete)), true))
 	mux.Handle("GET /api/providers/{name}/quota", s.protect(http.HandlerFunc(s.handleAPIProviderQuota), true))
 	mux.Handle("POST /api/providers/{name}/quota/refresh", s.protect(writeGuard(http.HandlerFunc(s.handleAPIProviderQuotaRefresh)), true))
+	mux.Handle("GET /api/providers/{name}/usage", s.protect(http.HandlerFunc(s.handleAPIProviderUsage), true))
 
 	mux.Handle("GET /api/claude/files", s.protect(http.HandlerFunc(s.handleAPIClaudeFiles), true))
 	mux.Handle("GET /api/claude/file/{id}", s.protect(http.HandlerFunc(s.handleAPIClaudeFile), true))

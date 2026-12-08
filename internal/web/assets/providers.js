@@ -9,11 +9,20 @@
 (function () {
   'use strict';
 
+  /* uf 是用量的**纯逻辑**（usageformat.js）—— 那个文件**必须先加载**
+   * （index.html 里它在 providers.js 之前）。
+   *
+   * 为什么要共用：用量视图（usage.js）与提供商视图（providers.js）都要
+   * fmtCompact / fmtPct —— 两份实现必然漂移（一个 56.0K 一个 56K，用户会
+   * 以为两处口径不同）。 */
+  var uf = window.CCL.usageFormat;
+
   var state = {
     list: [],
     current: '',
     etag: '',
     quota: null,
+    usage: null,
     creating: false
   };
 
@@ -312,6 +321,139 @@
   }
 
   /* ------------------------------------------------------------------ */
+  /* 用量卡                                                               */
+  /* ------------------------------------------------------------------ */
+
+  /* 用量表的列与行 —— **顺序是契约**（spec 里逐字写死了）。
+   *
+   * 列为：总量 / 输入 / 输出 / 缓存读 / 缓存写 / 缓存占比
+   * 行为：今日 / 昨日 / 本周
+   */
+  var USAGE_COLS = ['总量', '输入', '输出', '缓存读', '缓存写', '缓存占比'];
+  var USAGE_ROWS = [
+    { key: 'today', label: '今日' },
+    { key: 'yesterday', label: '昨日' },
+    { key: 'week', label: '本周' }
+  ];
+
+  /* usageCellText 返回某个窗口某个格子的显示文本。
+   *
+   * **窗口总量为零时整行都是「—」**：0 说的是"测到了、值正好是 0"，
+   * 「—」说的是"这一格没有数据"。（后端在总量为零时给 cache_ratio = null，
+   * 这里由**总量**判断，与后端的分母口径一致。）
+   */
+  function usageCellText(w, key) {
+    if (!w || w.total === 0) { return '—'; }
+    if (key === 'total') { return uf.fmtCompact(w.total); }
+    if (key === 'input') { return uf.fmtCompact(w.input); }
+    if (key === 'output') { return uf.fmtCompact(w.output); }
+    if (key === 'cache_read') { return uf.fmtCompact(w.cache_read); }
+    if (key === 'cache_creation') { return uf.fmtCompact(w.cache_creation); }
+    if (key === 'cache_ratio') { return uf.fmtPct(w.cache_ratio); }
+    return '—';
+  }
+
+  /* renderUsage 渲染用量表。
+   *
+   * **块内只有这张表** —— 没有底部说明行、没有"数据截至"、没有来源声明。
+   *
+   * 表格样式**零新增 CSS**：仓库既有的 table 规则就是无外框（th/td 只有
+   * border-bottom，没有 table 外框、没有竖线）。
+   */
+  function renderUsage(host, summary) {
+    var head = host.querySelector('.usage-head');
+    if (!head) {
+      head = el('div', 'usage-head');
+      host.appendChild(head);
+    }
+    head.textContent = '';
+    head.appendChild(el('h3', null, '用量'));
+    head.appendChild(el('span', 'spacer'));
+    var refreshBtn = el('button', 'btn ghost', '刷新');
+    refreshBtn.type = 'button';
+    refreshBtn.title = '重新读取本机遥测（只读本地库，不联网）';
+    refreshBtn.addEventListener('click', function () { doRefreshUsage(refreshBtn); });
+    head.appendChild(refreshBtn);
+
+    var body = host.querySelector('.usage-body');
+    if (!body) {
+      body = el('div', 'usage-body');
+      host.appendChild(body);
+    }
+    body.textContent = '';
+
+    if (!summary) {
+      body.appendChild(el('div', 'quota-note', '加载中…'));
+      return;
+    }
+
+    var windows = summary.windows || {};
+    var dates = summary.dates || {};
+
+    var table = el('table');
+    var thead = el('thead');
+    var hr = el('tr');
+    hr.appendChild(el('th', null, ''));
+    USAGE_COLS.forEach(function (c) {
+      hr.appendChild(el('th', 'num', c));
+    });
+    thead.appendChild(hr);
+    table.appendChild(thead);
+
+    var tbody = el('tbody');
+    USAGE_ROWS.forEach(function (r) {
+      var w = windows[r.key] || null;
+      var tr = el('tr');
+      var label = el('td', null, r.label);
+      /* 完整日期挂在 title 上（悬停可见）：行标签只写"今日/昨日/本周"，
+       * 而日期由服务端算（跨时区访问时前端自己算会错一天）。 */
+      var date = r.key === 'week' ? dates.week_start : dates[r.key];
+      if (date) { label.title = date; }
+      tr.appendChild(label);
+      USAGE_COLS.forEach(function (c) {
+        var key = { '总量': 'total', '输入': 'input', '输出': 'output',
+                    '缓存读': 'cache_read', '缓存写': 'cache_creation',
+                    '缓存占比': 'cache_ratio' }[c];
+        tr.appendChild(el('td', 'num', usageCellText(w, key)));
+      });
+      tbody.appendChild(tr);
+    });
+    table.appendChild(tbody);
+    body.appendChild(table);
+  }
+
+  /* doRefreshUsage 重新读一次用量摘要。
+   *
+   * **与额度的刷新是两回事**：额度要联网查厂商（慢、会被限流、可能失败），
+   * 用量只读本地遥测库（12ms、不会失败）。两个按钮并排，用 title 区分。
+   */
+  function doRefreshUsage(btn) {
+    var provider = state.current;
+    if (!provider) { return; }
+    btn.disabled = true;
+    btn.textContent = '读取中';
+    window.CCL.api.get('/api/providers/' + encodeURIComponent(provider) + '/usage')
+      .then(function (u) {
+        if (provider !== state.current) { return; }
+        state.usage = u;
+        renderUsage(usageHost(), u);
+      })
+      .catch(function (err) {
+        if (provider !== state.current) { return; }
+        var host = usageHost();
+        if (!host) { return; }
+        var body = host.querySelector('.usage-body');
+        if (!body) { return; }
+        body.textContent = '';
+        body.appendChild(el('div', 'quota-note', '读取失败：' + err.message));
+      })
+      .then(function () {
+        btn.disabled = false;
+        btn.textContent = '刷新';
+      });
+  }
+
+  /* ------------------------------------------------------------------ */
   /* 左栏                                                                 */
   /* ------------------------------------------------------------------ */
 
@@ -362,8 +504,10 @@
   var editor = null;
   var statusHost = null;
   var quotaHostEl = null;
+  var usageHostEl = null;
 
   function quotaHost() { return quotaHostEl; }
+  function usageHost() { return usageHostEl; }
 
   /* renderSeq 是渲染轮次序号。
    *
@@ -405,9 +549,18 @@
     head.appendChild(el('span', 'sub', '~/.cc-launcher/providers/' + info.name + '.json'));
     host.appendChild(head);
 
+    /* 额度卡与用量卡**并排**（.provider-cards）。
+     *
+     * **不加窄屏堆叠**：控制台外壳在窄屏本来就打不开（sidebar 固定 348px、
+     * 无折叠规则），加堆叠断点是给用不上的场景做设计。 */
+    var cards = el('div', 'provider-cards');
     quotaHostEl = el('div', 'quota-card');
-    host.appendChild(quotaHostEl);
+    usageHostEl = el('div', 'usage-card');
+    cards.appendChild(quotaHostEl);
+    cards.appendChild(usageHostEl);
+    host.appendChild(cards);
     renderQuota(quotaHostEl, state.quota);
+    renderUsage(usageHostEl, state.usage);
 
     /* 编辑区：标题行（状态 + 按钮）+ 编辑器本体。
      *
@@ -479,6 +632,20 @@
         if (quotaHostEl) { renderQuota(quotaHostEl, q); }
       })
       .catch(function () { /* 额度不可用不影响编辑 */ });
+
+    /* 载入用量（零网络：读本地遥测库）
+     *
+     * **响应必须比对 renderSeq** —— 迟到的旧 provider 的用量会写进新
+     * provider 的界面（既有 requirement：a late response never lands on a
+     * newly selected object）。
+     */
+    window.CCL.api.get('/api/providers/' + encodeURIComponent(state.current) + '/usage')
+      .then(function (u) {
+        if (seq !== renderSeq) { return; }
+        state.usage = u;
+        if (usageHostEl) { renderUsage(usageHostEl, u); }
+      })
+      .catch(function () { /* 用量不可用不影响额度块与编辑器 */ });
   }
 
   function findProvider(name) {
@@ -492,6 +659,7 @@
     state.current = name;
     state.content = '';
     state.quota = null;
+    state.usage = null;
     renderSidebar();
     renderMain();
   }
@@ -551,6 +719,7 @@
         state.current = '';
         state.content = '';
         state.quota = null;
+        state.usage = null;
         loadList();
       })
       .catch(function (e) { if (seq === renderSeq) { setStatus('删除失败：' + e.message, 'err'); } });
@@ -655,6 +824,17 @@
     pctColor: pctColor,
     fmtAmount: fmtAmount,
     unitSuffix: unitSuffix
+  };
+
+  /* providerUsage 导出用量表的纯逻辑，供 node 单测断言。
+   *
+   * **列名与行名的顺序是契约**（spec 里逐字写死）：它们是"用户看到什么"
+   * 的一部分，不是实现细节 —— 单测盯住它们，改动时就会有人被绊一下。
+   */
+  window.CCL.providerUsage = {
+    usageCellText: usageCellText,
+    USAGE_COLS: USAGE_COLS,
+    USAGE_ROWS: USAGE_ROWS
   };
 
   window.CCL.views.providers = {

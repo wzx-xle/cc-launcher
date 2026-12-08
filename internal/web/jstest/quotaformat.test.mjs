@@ -27,16 +27,21 @@ import { fileURLToPath } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SRC = path.join(HERE, '..', 'assets', 'providers.js');
+/* usageformat.js 必须**先**加载：providers.js 顶层就取 window.CCL.usageFormat
+ * （用量视图与提供商视图共用同一套数字格式化 —— 两份实现必然漂移）。
+ * 生产环境的加载顺序也是它在前（见 index.html）。 */
+const USAGE_FORMAT_SRC = path.join(HERE, '..', 'assets', 'usageformat.js');
 
-/* loadQuotaFormat 在 vm 沙箱里加载 providers.js，取它导出的纯逻辑。
+/* loadQuotaFormat 在 vm 沙箱里加载 usageformat.js + providers.js，取它导出的纯逻辑。
  *
  * providers.js 顶层只定义函数 + 挂 window.CCL，**不碰 document**（DOM 只在
  * 渲染时用），所以沙箱里给个空 window 就够。
  */
 function loadQuotaFormat() {
-  const src = fs.readFileSync(SRC, 'utf8');
   const sandbox = { window: {} };
   vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync(USAGE_FORMAT_SRC, 'utf8'), sandbox, { filename: USAGE_FORMAT_SRC });
+  const src = fs.readFileSync(SRC, 'utf8');
   vm.runInContext(src, sandbox, { filename: SRC });
   return sandbox.window.CCL.quotaFormat;
 }

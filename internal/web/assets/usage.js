@@ -104,12 +104,6 @@
     return n.toLocaleString('zh-CN');
   }
 
-  function trimNum(v) {
-    if (v < 10) { return v.toFixed(2); }
-    if (v < 100) { return v.toFixed(1); }
-    return v.toFixed(0);
-  }
-
   /* fmtCompact 把词元数缩写成人读的量级（K / M / B）。
    *
    * **必须与后端 `internal/stats/format.go` 的 `humanizeTokens` 逐字对齐**
@@ -127,17 +121,6 @@
    * 唯一与后端的差别：负数保留符号（后端拿 abs 去除会丢符号）—— 词元数不会
    * 是负的，这是防御性差异，不影响显示一致性。
    */
-  function fmtCompact(n) {
-    n = Number(n) || 0;
-    if (n < 1000) { return String(Math.round(n)); }
-    var abs = Math.abs(n);
-    if (abs < 999500) { return trimNum(n / 1e3) + 'K'; }
-    if (abs < 1e6) { return (n / 1e6).toFixed(2) + 'M'; }
-    if (abs < 999500000) { return trimNum(n / 1e6) + 'M'; }
-    if (abs < 1e9) { return (n / 1e9).toFixed(2) + 'B'; }
-    return trimNum(n / 1e9) + 'B';
-  }
-
   function fmtTime(iso) {
     if (!iso) { return '—'; }
     var d = new Date(iso);
@@ -618,11 +601,11 @@
     host.textContent = '';
     var t = data.totals || {};
     var cards = [
-      { label: '总词元', value: fmtCompact(uf.totalTokens(t)), hero: true },
-      { label: '输入词元', value: fmtCompact(t.input) },
-      { label: '输出词元', value: fmtCompact(t.output) },
-      { label: '缓存写入', value: fmtCompact(t.cache_creation) },
-      { label: '缓存读取', value: fmtCompact(t.cache_read) },
+      { label: '总词元', value: uf.fmtCompact(uf.totalTokens(t)), hero: true },
+      { label: '输入词元', value: uf.fmtCompact(t.input) },
+      { label: '输出词元', value: uf.fmtCompact(t.output) },
+      { label: '缓存写入', value: uf.fmtCompact(t.cache_creation) },
+      { label: '缓存读取', value: uf.fmtCompact(t.cache_read) },
       /* 缓存占比放在「缓存读取」之后 —— 缓存相关的卡聚在一起，读起来连贯。
        * 它不是 hero（那是"总词元"）：占比是派生指标，不该抢主位。 */
       { label: '缓存占比', value: uf.cacheRatioText(t) },
@@ -692,7 +675,7 @@
     });
 
     /* --- 网格 + 左轴（词元）刻度 --- */
-    drawPanel(root, PAD.l, plotTop, plotW, PLOT_H, maxTok, function (v) { return fmtCompact(v); });
+    drawPanel(root, PAD.l, plotTop, plotW, PLOT_H, maxTok, function (v) { return uf.fmtCompact(v); });
     /* --- 轴标题：这根轴量的是什么 --- */
     var lt = svg('text', { x: PAD.l - 8, y: PAD.t - 8, 'text-anchor': 'start', class: 'axis-title' });
     lt.textContent = '词元';
@@ -851,7 +834,7 @@
       return [{ placeholder: true, name: '无用量' }];
     }
 
-    var rows = [{ value: fmtCompact(total), name: '总词元', strong: true }];
+    var rows = [{ value: uf.fmtCompact(total), name: '总词元', strong: true }];
     /* 缓存占比：紧跟总量之后 —— 读者先看"总量多少"和"其中多少是缓存"，
      * 再看构成明细。
      *
@@ -863,7 +846,7 @@
     SERIES.forEach(function (s) {
       var v = b[s.key] || 0;
       if (v > 0) {
-        rows.push({ color: s.color, value: fmtCompact(v), name: s.label });
+        rows.push({ color: s.color, value: uf.fmtCompact(v), name: s.label });
       }
     });
     /* 会话数与词元是两个独立的量（词元按 m.captured_at 归桶、会话数按
@@ -973,7 +956,7 @@
       });
       hit.addEventListener('pointerenter', function (e) {
         showTip(e, r.name, [
-          { color: 'var(--series-1)', value: fmtCompact(r.tokens), name: '词元' },
+          { color: 'var(--series-1)', value: uf.fmtCompact(r.tokens), name: '词元' },
           { value: uf.fmtPct(r.token_share), name: '词元占比' }
         ]);
       });

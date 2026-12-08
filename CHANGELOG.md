@@ -18,6 +18,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   - 1440px（覆盖面最广的笔记本分辨率）上现在**几乎全宽**；2560px 上仍限宽（超宽的表格每列隔太远反而难读）
   - **providers 视图故意不动**：它的内容是 JSON 编辑器 + 卡片，编辑器越宽越好
   - 顺带删掉 `.wrap` 那条已无人使用的 CSS 规则（原看板时代的遗留，限宽的真源现在是 `#view-usage`）
+- **提供商视图：额度块右侧多一块用量摘要表**（行 = 今日 / 昨日 / 本周，列 = 总量 / 输入 / 输出 / 缓存读 / 缓存写 / 缓存占比）
+  - **为什么**：额度回答"还能用多少"，用量回答"已经用了多少、消耗得多快" —— 两块**互补**，放在一起才看得出"额度还剩 60%，但这周已经用掉 43% 词元"这种信号。而"这个 provider 今天用了多少"原先要去全局的「用量」视图手选 provider + 手选区间（三步操作），单看一个 provider 时那些占比图和会话明细反而是噪音
+  - **新增只读端点 `GET /api/providers/{name}/usage`**（**零网络**，只读本地遥测库）：返回该 provider 的今天 / 昨日 / 自然周三段用量
+  - **「本周」是自然周（周一 00:00 至今），不是滚动 7 天** —— 实测两者差 58%，混用会直接看错
+  - **日期由服务端算**（时区 = 服务器本地时区）：消费方不用自己算"今天几号"，跨时区访问时也不会与服务端错开一天
+  - **总量 = 四类词元之和**，缓存占比 = (缓存读 + 缓存写) / 总量 —— **两者都取自 `internal/stats` 的共用实现**（与「用量」视图的那份同源，口径不会分叉）
+  - **总量为零时整行是「—」**（不是 0）：0 说的是"测到了、值正好是 0"，「—」说的是"这一格没有数据"
+  - **块内只有这张表** —— 没有"数据截至"、没有来源声明（那两条会让人拿它当厂商账单对账）
+  - **数据来自本机遥测、只统计经 ccl 启动的 Claude Code** —— 不能拿去和厂商账单对账
 
 ### Tests
 - **`bin/verify-console-e2e.sh`**：`KEEP=1` 现在**连数据一起留** —— `cleanup()` 原来只按 KEEP 决定删不删容器，却**无条件** `rm -rf` 临时目录；而 telemetry.db 是从那个目录**挂载**进容器的，源目录一删容器里的数据就没了 → 页面报 "telemetry db 不存在"。也就是说「保留容器自己点」这个功能一直是**坏着**的（2026-12-08 实测：保留的容器打开就是 500）
@@ -28,12 +37,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - **`internal/web/assets/usageformat.js`** + **`internal/web/jstest/usageformat.test.mjs`**（均新增）：把用量的纯逻辑从 `usage.js` 拆出来（`usage.js` 顶层碰 `document`，没法进 node 单测），单测守住"总量为零 → 「—」"与"总量非零但占比为 0 → 「0.0%」"这条**反直觉**的规则
 - **`internal/web/e2e/console.test.mjs`**：新增「缓存占比出现在 KPI 卡与明细表，占比图不显示」与「内容区用满视口给的宽度」；既有悬停用例的期望行名加上「缓存占比」（它逐行比对气泡行名）
 - **全量 e2e 42/42 通过**（容器里跑，`bin/verify-console-e2e.sh`）
+- **`internal/web/usage_test.go`**（新增）：用量端点的区间边界（**周一 / 周日 / 跨月 / 跨年 / 闰日** —— 周日那个最容易错，`Weekday()` 是 0 不是 7）、响应**字段清单双向契约**（多一个少一个都红，防止"顺手多返回一个会话数"）、未知/非法 provider 名 → 404、"没有遥测库"与"没用过"都是 200 + 三段 0 而不是错误
+  - **端点零网络**：这批测试**不 mock 任何厂商 HTTP server** —— 真要起了，就说明端点偷偷联网了
+  - **区间用注入的时钟**（`Options.Now`）+ **遥测数据的 captured_at 也是固定值**：跨午夜/跨周的断言是确定性的，不受"跑测试那天是几号"影响
+- **`internal/web/jstest/providerusage.test.mjs`**（新增）+ **`internal/web/assets/providers.js` 导出 `window.CCL.providerUsage`**：守住**列名与行名的顺序**（它们是契约不是实现细节）与占位符规则
+- **`internal/web/assets/usageformat.js`**：`fmtCompact` 从 `usage.js` 搬进来 —— 用量视图与提供商视图共用同一套数字格式化（两份实现必然漂移：一个 56.0K 一个 56K，用户会以为两处口径不同）；`internal/web/jstest/quotaformat.test.mjs` 的沙箱改成**按生产顺序先加载它**
+- **`internal/web/e2e/console.test.mjs`**：新增「提供商视图：用量表三行六列，数字与 API 一致，换 provider 跟着变」
+  - **e2e 现在真的在点按钮了**：容器里以前没有 provider 配置，左栏是空的，"所有按钮点一遍"那个用例**空转**（一个按钮都点不到）；现在 before() 里用 API 造两个 provider（名字与遥测种子对上），它才真的在点
+  - 两处「遍历点按钮」都**跳过额度卡里的按钮**：测试造的 provider 没有额度接口，点「刷新」必然 400（"这个 provider 没有额度接口"）—— 那是**既有行为**，不是页面的 bug；用量卡的「刷新」不在跳过范围内（它只读本地库，不会失败）
+- **全量 e2e 43/43 通过**（容器里跑，`bin/verify-console-e2e.sh`）
 
 ### Docs
 - **`docs/web-console.md`**：新增「用量视图的『缓存占比』（口径与来源）」—— 口径公式、出现在哪些地方、两种「零」的区别、**数据来自本机遥测不是厂商账单**（不能拿去对账）、以及「缓存写入几乎恒为 0 但**不是**恒为 0」的实测（讯飞链路 90 天里有 2 天非零）
+- **`docs/web-console.md`**：新增「提供商视图的用量摘要表」—— 两块卡为什么互补、自然周与滚动 7 天的区别、口径表、端点响应样例、与全局「用量」视图的分工
 
 ### OpenSpec
 - **新增 `usage-cache-ratio` change**（`openspec/changes/usage-cache-ratio/`）：改写 `stats-query` 的 "ccl stats prints a table of session usage"（加 `CACHE_PCT` 列 + JSON 的 `cache_ratio`）、改写 `web-usage-stats` 的 "the dashboard exposes a JSON stats endpoint"（响应加 `cache_ratio`）与 "the dashboard page renders the usage overview"（KPI 卡 / 悬停读数 / 会话明细表带缓存占比 + 内容区限宽 1400px）
+- **新增 `provider-usage-summary` change**（`openspec/changes/provider-usage-summary/`）：新增 capability `provider-usage-summary` —— 用量摘要端点（路径 / 零网络 / provider 名白名单）、三段窗口的口径（自然周、服务端时区、总量四类之和）、控制台里用量表与额度卡并排（无外框表格、六列三行、占位符、不加说明行）
 
 ## [0.28.4] - 2026-12-08 — console-version-display
 

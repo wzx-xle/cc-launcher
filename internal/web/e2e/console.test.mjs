@@ -103,6 +103,22 @@ async function text(sel) {
   return (await page.textContent(sel).catch(() => '')) || '';
 }
 
+/* selectProvider 精确选中左栏里的某个 provider。
+ *
+ * **不能用 `:has-text("minimax")`** —— 那是包含匹配，会连 "minimax-m3" 一起
+ * 命中（两个 provider 的名字是前缀关系）。这里逐个比对 textContent。
+ */
+async function selectProvider(name) {
+  const items = await page.$$('#sidebar .side-item');
+  for (const it of items) {
+    if (((await it.textContent()) || '').trim() === name) {
+      await it.click();
+      return true;
+    }
+  }
+  return false;
+}
+
 /* count 匹配的元素个数。 */
 async function count(sel) {
   return (await page.locator(sel).count());
@@ -205,6 +221,29 @@ before(async () => {
   page.on('dialog', (d) => { lastDialog = d.message(); d.accept().catch(() => {}); });
 
   initialResp = await page.goto(BASE + '/ui?token=' + TOKEN, { waitUntil: 'networkidle' });
+
+  /* 造两个 provider 配置（提供商视图要有东西可点）。
+   *
+   * **名字要与遥测种子里的 provider 名对上**（minimax / minimax-m3）——
+   * 否则用量表全是占位符，"数字跟着 provider 变"这条根本测不到。
+   *
+   * 容器里只挂了会话记录，~/.cc-launcher/providers 是空的 → 这里用 API 造
+   * （走真实路径：writeGuard 的同源 + JSON content-type 都在）。
+   */
+  for (const name of ['minimax', 'minimax-m3']) {
+    const status = await page.evaluate(async (n) => {
+      const resp = await fetch('/api/providers', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: n,
+          content: '{"env":{"ANTHROPIC_BASE_URL":"https://example.invalid","ANTHROPIC_AUTH_TOKEN":"k"}}',
+        }),
+      });
+      return resp.status;
+    }, name);
+    assert.equal(status, 200, '造 provider ' + name + ' 失败：HTTP ' + status);
+  }
 });
 
 after(async () => {
@@ -559,6 +598,18 @@ test('提供商视图：所有按钮点一遍都不报错', async () => {
     const label = (await btns2[i].textContent()) || ('#' + i);
     if (DESTRUCTIVE.test(label)) { continue; }
     if (!(await btns2[i].isEnabled())) { continue; }
+    /* 跳过**额度卡**里的按钮：测试造的 provider 没有额度接口，点「刷新」
+     * 必然 400（"这个 provider 没有额度接口"）—— 那是**既有行为**，不是页面
+     * 的 bug（额度接口的契约就是 422/400，见 spec/quota-read-endpoint）。
+     *
+     * 顺带说一句：这个用例以前是**空转**的 —— 容器里没有 provider 配置，
+     * 左栏是空的，一个按钮都点不到（覆盖率看着是有的，其实什么都没测）。
+     * 现在 before() 里造了 provider，它才真的在点按钮。
+     *
+     * 用量卡的「刷新」不在跳过范围内 —— 它只读本地遥测库，不会失败。
+     */
+    const inQuotaCard = await btns2[i].evaluate((b) => !!b.closest('.quota-card'));
+    if (inQuotaCard) { continue; }
     await click(btns2[i], '提供商视图按钮「' + label.trim() + '」');
   }
   assertNoErrors('提供商视图');
@@ -970,6 +1021,11 @@ test('遍历所有视图的所有按钮：点下去都不许报错', async () =>
       if (!(await btns[i].isVisible())) { continue; }
       /* 禁用的按钮用户也点不动 —— 跳过（Playwright 点 disabled 会一直等到超时） */
       if (!(await btns[i].isEnabled())) { continue; }
+      /* 跳过**额度卡**里的按钮：测试造的 provider 没有额度接口，点「刷新」
+       * 必然 400（"这个 provider 没有额度接口"）—— 那是既有行为，不是页面的
+       * bug。详见上面「提供商视图：所有按钮点一遍都不报错」里的同一段说明。 */
+      const inQuotaCard = await btns[i].evaluate((b) => !!b.closest('.quota-card'));
+      if (inQuotaCard) { continue; }
       await btns[i].click();
       await page.waitForTimeout(150);
     }
@@ -1579,3 +1635,71 @@ test('用量视图：内容区用满视口给的宽度（1440 视口下是 1400p
 
   assertNoErrors('内容区宽度');
 });
+
+/* ------------------------------------------------------------------------ */
+/* 提供商视图的用量摘要表（provider-usage-summary change）                 */
+/* ------------------------------------------------------------------------ */
+
+test('提供商视图：用量表三行六列，数字与 API 一致，换 provider 跟着变', async () => {
+  resetErrors();
+  await gotoView('providers');
+
+  /* 选 minimax —— 名字要与遥测种子对上，否则用量表全是占位符。 */
+  assert.ok(await selectProvider('minimax'), '左栏应有 minimax 这个 provider');
+  await page.waitForTimeout(700);
+
+  /* 表头：第一列空（行名列），其余六列**顺序是契约** */
+  const cols = await page.$$eval('#view-providers .usage-card thead th',
+    (els) => els.map((e) => e.textContent.trim()));
+  assert.deepEqual(cols, ['', '总量', '输入', '输出', '缓存读', '缓存写', '缓存占比'],
+    '用量表的列应是 [行名列, 总量, 输入, 输出, 缓存读, 缓存写, 缓存占比]：' + cols.join(','));
+
+  /* 行名：今日 / 昨日 / 本周 */
+  const rows = await page.$$eval('#view-providers .usage-card tbody tr td:first-child',
+    (els) => els.map((e) => e.textContent.trim()));
+  assert.deepEqual(rows, ['今日', '昨日', '本周'],
+    '用量表的行应是 [今日, 昨日, 本周]：' + rows.join(','));
+
+  /* 表格里的数字必须与端点给的一致 —— 界面不能自己另算一套。 */
+  const api = await getJSON('/api/providers/minimax/usage');
+  const todayTotal = ((await page.textContent(
+    '#view-providers .usage-card tbody tr:first-child td:nth-child(2)')) || '').trim();
+  assert.ok(todayTotal && todayTotal !== '—',
+    '今日的总量不该是占位符（seed 的数据就在今天）：' + todayTotal);
+  assert.equal(todayTotal, fmtCompactForTest(api.windows.today.total),
+    '界面的今日总量应与端点一致');
+
+  /* 换 provider → 数字跟着变（不是上一个 provider 的） */
+  const api2 = await getJSON('/api/providers/minimax-m3/usage');
+  assert.notEqual(api.windows.today.total, api2.windows.today.total,
+    '两个 provider 的今日总量应不同（种子把数据按 provider 分了），否则这条用例测不出东西');
+
+  assert.ok(await selectProvider('minimax-m3'), '左栏应有 minimax-m3 这个 provider');
+  await page.waitForTimeout(700);
+  const todayTotal2 = ((await page.textContent(
+    '#view-providers .usage-card tbody tr:first-child td:nth-child(2)')) || '').trim();
+  assert.equal(todayTotal2, fmtCompactForTest(api2.windows.today.total),
+    '切到 minimax-m3 后，界面应显示 minimax-m3 的今日总量');
+  assert.notEqual(todayTotal2, todayTotal,
+    '切换 provider 后用量数字必须跟着变（不是上一个 provider 的）');
+
+  assertNoErrors('提供商视图的用量表');
+});
+
+/* fmtCompactForTest 是网页端 fmtCompact 的**同一套进位规则**的复刻。
+ *
+ * 为什么复刻而不是 import：usageformat.js 是浏览器脚本（挂 window.CCL），
+ * node 侧要用它得再走一遍 vm 沙箱；而 e2e 断言的是"界面上的字符串"，
+ * 这里只需要把一个整数变成同样的字符串。
+ */
+function fmtCompactForTest(n) {
+  n = Number(n) || 0;
+  if (n < 1000) { return String(Math.round(n)); }
+  const abs = Math.abs(n);
+  const trim = (v) => (v < 10 ? v.toFixed(2) : (v < 100 ? v.toFixed(1) : v.toFixed(0)));
+  if (abs < 999500) { return trim(n / 1e3) + 'K'; }
+  if (abs < 1e6) { return (n / 1e6).toFixed(2) + 'M'; }
+  if (abs < 999500000) { return trim(n / 1e6) + 'M'; }
+  if (abs < 1e9) { return (n / 1e9).toFixed(2) + 'B'; }
+  return trim(n / 1e9) + 'B';
+}

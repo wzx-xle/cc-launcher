@@ -34,6 +34,37 @@
     return ((Number(v) || 0) * 100).toFixed(1) + '%';
   }
 
+  /* trimNum 是"3 位总位数"格式化器：
+   *
+   *   v<10   → %.2f（整数 1 位 + 小数 2 位，如 "1.05"）
+   *   v<100  → %.1f（整数 2 位 + 小数 1 位，如 "56.0"）
+   *   v<1000 → %.0f（整数 3 位，如 "989"）
+   */
+  function trimNum(v) {
+    if (v < 10) { return v.toFixed(2); }
+    if (v < 100) { return v.toFixed(1); }
+    return v.toFixed(0);
+  }
+
+  /* fmtCompact 把词元数渲染成进位写法（"1.05M" / "989K" / "56.0K" / "0"）。
+   *
+   * **为什么在这里而不是各写一份**：用量视图（usage.js）与提供商视图
+   * （providers.js）都要它 —— 两份实现必然漂移（一个 56.0K 一个 56K，
+   * 用户会以为两处口径不同）。
+   *
+   * 与终端的 humanizeTokens（internal/stats/format.go）**同一套进位规则**。
+   */
+  function fmtCompact(n) {
+    n = Number(n) || 0;
+    if (n < 1000) { return String(Math.round(n)); }
+    var abs = Math.abs(n);
+    if (abs < 999500) { return trimNum(n / 1e3) + 'K'; }
+    if (abs < 1e6) { return (n / 1e6).toFixed(2) + 'M'; }
+    if (abs < 999500000) { return trimNum(n / 1e6) + 'M'; }
+    if (abs < 1e9) { return (n / 1e9).toFixed(2) + 'B'; }
+    return trimNum(n / 1e9) + 'B';
+  }
+
   /* cacheRatioText 返回缓存占比的显示文本。
    *
    * **总量为零时是「—」而不是 0%**：0% 说的是"测到了，缓存占比正好是 0"，
@@ -53,6 +84,7 @@
   window.CCL.usageFormat = {
     totalTokens: totalTokens,
     fmtPct: fmtPct,
+    fmtCompact: fmtCompact,
     cacheRatioText: cacheRatioText
   };
 })();
