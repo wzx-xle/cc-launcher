@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.28.4] - 2026-12-08 — console-version-display
+
 ### Features
 - **控制台页头显示 ccl 的版本号**（主题开关前面）：`Version: 0.28.3`
   - **为什么**：本机的 daemon 是**常驻进程** —— 用户升级了 `ccl` 但还没重启 daemon 时，页面上跑的还是**旧二进制**。这时候用户看到的行为对不上自己刚装的版本 → 不知道该重启 daemon 还是改配置；提 issue 时也说不清"哪个版本的行为"，排查来回问一轮
