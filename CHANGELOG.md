@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Features
+- **用量视图与 `ccl stats` 补上「缓存占比」**：KPI 区多一张「缓存占比」卡、趋势图悬停气泡多一行、会话明细表多一列、`ccl stats` 两张表多一列 `CACHE_PCT`
+  - **为什么**：缓存命中在 Claude Code 的用量里占绝对主导（实测本机 90 天里 **97%~99%**），但这个事实**只以绝对值散落在各处** —— 读者要自己拿"缓存读 36M / 总量 37M"做除法才知道。而它恰恰是最容易被误读的量：**缓存命中几乎不花钱，输出 token 才贵**；只看绝对值会得出"我今天用了 3700 万词元、额度掉得真快"的错误结论
+  - **口径**：`(缓存读 + 缓存写) / 总量`，总量 = 输入 + 输出 + 缓存读 + 缓存写 —— **实现在 `internal/stats` 一处**（CLI 与网页共用 `TotalTokens()` / `CacheRatio()`），口径不会分叉
+  - **两种「零」分清**：总量为零 → `—`（网页）/ `-`（终端）占位符；总量非零但缓存占比真的是 0 → `0.0%`（**不是**占位符）
+  - **占比图不加**：那三张图是**单系列**条形图（长度=该分组的词元数，回答"谁用得多"）；要塞占比就得改成堆叠，且缓存占比在分组之间几乎没差异（都 97% 上下），画进去是零信息量的装饰
+  - **JSON / API 也带**：`ccl stats --json` 的每个 session / totals / bucket 行多一个 `cache_ratio`（0~1；总量为零时是 `null`）；`GET /api/stats` 的 `totals` / `sessions[]` / `buckets[]` 各带一个 `cache_ratio`
+- **用量视图的内容区限宽从 1180px 放宽到 1400px**：1920px 视口下 content 有 1880px，旧的限宽让**两侧各空 370px（合计 740px）**白白浪费，而这页要放四张宽表（会话明细 9 列、趋势图表格 8 列），每列都被挤窄 12%
+  - 1440px（覆盖面最广的笔记本分辨率）上现在**几乎全宽**；2560px 上仍限宽（超宽的表格每列隔太远反而难读）
+  - **providers 视图故意不动**：它的内容是 JSON 编辑器 + 卡片，编辑器越宽越好
+  - 顺带删掉 `.wrap` 那条已无人使用的 CSS 规则（原看板时代的遗留，限宽的真源现在是 `#view-usage`）
+
+### Tests
+- **`internal/stats/ratio_test.go`**（新增）：`TotalTokens` / `CacheRatio` 的口径、总量为零时 `ok == false`、两个结构（`SessionStats` / `BucketRow`）对**同样的数值**给出**同样的比例**（防两套实现分叉）
+- **`internal/stats/ratio_test.go`**：CLI 两张表的 `CACHE_PCT` 列在**末尾**（既有列顺序不动）、已知数值 → `97.2%`、全零行 → `-`；`--json` 的 `cache_ratio` 键集**双向断言**（多一个少一个都红）
+- **`internal/stats/bucket_test.go`**：既有测试的"取最后一列"改为**按列名定位** —— 加一列就会让"最后一列"从 `TOKENS` 变成 `CACHE_PCT`，位置取列的测试会**静默地测错东西**（断言还在跑，只是测的是另一列）
+- **`internal/web/server_test.go`**：新增 `TestAPI_StatsCacheRatio` —— `totals` / `sessions[]` / `buckets[]` 各带 `cache_ratio`，`projects` / `providers` / `models` **不带**（键集用**原始 JSON** 断言：解码到结构体后没声明的字段本来就看不见）
+- **`internal/web/assets/usageformat.js`** + **`internal/web/jstest/usageformat.test.mjs`**（均新增）：把用量的纯逻辑从 `usage.js` 拆出来（`usage.js` 顶层碰 `document`，没法进 node 单测），单测守住"总量为零 → 「—」"与"总量非零但占比为 0 → 「0.0%」"这条**反直觉**的规则
+- **`internal/web/e2e/console.test.mjs`**：新增「缓存占比出现在 KPI 卡与明细表，占比图不显示」与「内容区用满视口给的宽度」；既有悬停用例的期望行名加上「缓存占比」（它逐行比对气泡行名）
+- **全量 e2e 42/42 通过**（容器里跑，`bin/verify-console-e2e.sh`）
+
+### Docs
+- **`docs/web-console.md`**：新增「用量视图的『缓存占比』（口径与来源）」—— 口径公式、出现在哪些地方、两种「零」的区别、**数据来自本机遥测不是厂商账单**（不能拿去对账）、以及「缓存写入几乎恒为 0 但**不是**恒为 0」的实测（讯飞链路 90 天里有 2 天非零）
+
+### OpenSpec
+- **新增 `usage-cache-ratio` change**（`openspec/changes/usage-cache-ratio/`）：改写 `stats-query` 的 "ccl stats prints a table of session usage"（加 `CACHE_PCT` 列 + JSON 的 `cache_ratio`）、改写 `web-usage-stats` 的 "the dashboard exposes a JSON stats endpoint"（响应加 `cache_ratio`）与 "the dashboard page renders the usage overview"（KPI 卡 / 悬停读数 / 会话明细表带缓存占比 + 内容区限宽 1400px）
+
 ## [0.28.4] - 2026-12-08 — console-version-display
 
 ### Features

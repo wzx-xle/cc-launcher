@@ -157,6 +157,39 @@ type SessionStats struct {
 	ExtraLabels  map[string]string `json:"extra_labels,omitempty"`
 }
 
+// TotalTokens 返回四类词元之和：输入 + 输出 + 缓存读 + 缓存写。
+//
+// **四类都算**：缓存写虽然几乎恒为 0，但它确实有值（本机实测 90 天里有 2 天
+// 非零，来自讯飞链路）—— 少算一类，总量就跟真实消耗对不上。
+func (s SessionStats) TotalTokens() int64 {
+	return s.InputTokens + s.OutputTokens + s.CacheRead + s.CacheCreate
+}
+
+// CacheRatio 返回缓存词元占总词元的比例。
+//
+// 第二个返回值 ok 为 false 表示**总量为零** —— 此时比例**无定义**，不是 0。
+// 区分这两者很重要：0 说的是「测到了，缓存占比是 0」，无定义说的是「这一格
+// 没有数据」。界面上的占位符由调用方据此决定（CLI 用 `-`，网页用 `—`）。
+func (s SessionStats) CacheRatio() (float64, bool) {
+	return cacheRatio(s.InputTokens, s.OutputTokens, s.CacheRead, s.CacheCreate)
+}
+
+// cacheRatio 是 CacheRatio 的共用实现。
+//
+// **为什么两个结构各挂方法、底下共用这一个函数**：SessionStats 与 BucketRow
+// 的字段名恰好相同，但各挂各的方法 —— 调用方写的是 `row.CacheRatio()` 而不是
+// `cacheRatio(a, b, c, d)`，**传错参数顺序的机会从根上没了**。
+//
+// 而底下共用一个函数，是为了**两套实现不会分叉**（改一边忘了另一边 →
+// CLI 和网页报出不同的缓存占比）。
+func cacheRatio(input, output, cacheRead, cacheCreate int64) (float64, bool) {
+	total := input + output + cacheRead + cacheCreate
+	if total == 0 {
+		return 0, false
+	}
+	return float64(cacheRead+cacheCreate) / float64(total), true
+}
+
 // Result 是 ccl stats 的整体输出。
 //
 // 决策（stats-time-buckets §D4）：

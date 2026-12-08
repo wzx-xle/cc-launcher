@@ -497,9 +497,11 @@ test('用量趋势：悬停柱子给出该桶的全部明细（不必精确落�
   assert.equal(await tip.getAttribute('hidden'), null, '悬停柱子没出 tooltip');
   const txt = await tip.innerText();
 
-  /* 期望行名**由 API 数据推出来**（总词元置顶 → 非零分项 → 会话数），
-     逐行比对：既验"全部明细都在"，也验"零值行整行不渲染"。 */
-  const expected = ['总词元'];
+  /* 期望行名**由 API 数据推出来**（总词元置顶 → 缓存占比 → 非零分项 → 会话数），
+     逐行比对：既验"全部明细都在"，也验"零值行整行不渲染"。
+     「缓存占比」是**派生指标**（不是某一类词元的计数），所以它**不参与**
+     "零值行省略" —— 省略了就回到"读者自己拿两个数做除法"的老问题。 */
+  const expected = ['总词元', '缓存占比'];
   for (const [key, label] of [['input', '输入'], ['output', '输出'],
     ['cache_creation', '缓存写入'], ['cache_read', '缓存读取']]) {
     if ((buckets[idx][key] || 0) > 0) { expected.push(label); }
@@ -1520,4 +1522,60 @@ test('用量窗口：弹层开着时点预设 → 预设立即生效，草稿被
   assert.ok(last.includes('window=7d'), '最后一次请求应是 window=7d：' + last);
   assert.ok(!last.includes('from='), '不该带 from/to');
   assertNoErrors('弹层中点预设');
+});
+
+/* ------------------------------------------------------------------------ */
+/* 缓存占比（usage-cache-ratio change）                                     */
+/* ------------------------------------------------------------------------ */
+
+test('用量视图：缓存占比出现在 KPI 卡与明细表，占比图不显示', async () => {
+  resetErrors();
+  await gotoView('usage');
+  await page.click('.preset[data-window="7d"]');
+  await page.waitForTimeout(800);
+
+  /* KPI 区有一张「缓存占比」卡，且**紧跟在「缓存读取」卡之后**
+   * （缓存相关的卡聚在一起，读起来连贯）。 */
+  const kpiLabels = await page.$$eval('#kpis .kpi .label',
+    (els) => els.map((e) => e.textContent.trim()));
+  assert.ok(kpiLabels.includes('缓存占比'),
+    'KPI 区应有「缓存占比」卡：' + kpiLabels.join(','));
+  const cacheReadIdx = kpiLabels.indexOf('缓存读取');
+  const ratioIdx = kpiLabels.indexOf('缓存占比');
+  assert.ok(cacheReadIdx >= 0, 'KPI 区应有「缓存读取」卡：' + kpiLabels.join(','));
+  assert.equal(ratioIdx, cacheReadIdx + 1,
+    '「缓存占比」卡应紧跟在「缓存读取」卡之后：' + kpiLabels.join(','));
+
+  /* 会话明细表有「缓存占比」列，且**在末尾**（既有列的顺序不动）。 */
+  const cols = await page.$$eval('#sessions table thead th',
+    (els) => els.map((e) => e.textContent.trim()));
+  assert.equal(cols[cols.length - 1], '缓存占比',
+    '会话明细表最后一列应是「缓存占比」：' + cols.join(','));
+  assert.ok(cols.includes('缓存读取'), '会话明细表应有「缓存读取」列：' + cols.join(','));
+
+  /* 占比图**不显示**缓存占比 —— 它是单系列条形图（长度=该分组的词元数），
+   * 回答的是"谁用得多"；要塞占比就得改成堆叠，那是另一个设计。 */
+  const shareTexts = await page.$$eval('#view-usage .grid3',
+    (els) => els.map((e) => e.textContent || ''));
+  assert.ok(!shareTexts.join(' ').includes('缓存占比'),
+    '占比图不该显示缓存占比（那是另一个设计）');
+
+  assertNoErrors('缓存占比显示');
+});
+
+test('用量视图：内容区用满视口给的宽度（1440 视口下是 1400px）', async () => {
+  resetErrors();
+  await gotoView('usage');
+  await page.waitForTimeout(400);
+
+  /* 限宽从 1180 放宽到 1400 —— 这条是 CSS 改动，Go 单测验不到。
+   * 1440 视口下 content 有 1400px，限宽正好不生效 → 内容区就是 1400px。
+   * 断言给区间而不是精确值：像素级布局契约太脆（改个 padding 就红）。 */
+  const w = await page.$eval('#view-usage', (el) => el.getBoundingClientRect().width);
+  assert.ok(w > 1300,
+    '用量视图的内容区不该还被限到 1180px（实际 ' + w + 'px）');
+  assert.ok(w <= 1400,
+    '用量视图的内容区不该超过 1400px（实际 ' + w + 'px）');
+
+  assertNoErrors('内容区宽度');
 });

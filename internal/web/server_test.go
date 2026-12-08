@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
@@ -1250,5 +1251,110 @@ func TestAPI_90dWindowStillValid(t *testing.T) {
 	}
 	if len(data.Buckets) != 90 {
 		t.Fatalf("90d 应有 90 个日桶, got %d", len(data.Buckets))
+	}
+}
+
+// TestAPI_StatsCacheRatio 断言 /api/stats 的响应：
+//   - totals / sessions[] / buckets[] 各带 cache_ratio
+//   - projects / providers / models **不带**（占比图不显示缓存占比）
+//
+// **键集用原始 JSON 断言**（不是解码后的结构体）：解码到结构体后，结构体里
+// 没声明的字段本来就看不见 —— 只有原始 JSON 才能证明"响应里确实没有这个键"。
+//
+// fixture 每条 session 是 input=100 / output=10 / cacheRead=5 → 占比 5/115。
+func TestAPI_StatsCacheRatio(t *testing.T) {
+	ts, srv, _ := newTestServer(t)
+	jar, _ := newJar()
+	client := &http.Client{Jar: jar}
+	resp, _ := client.Get(ts.URL + "/ui?token=" + srv.Token())
+	resp.Body.Close()
+
+	raw := fetchRaw(t, client, ts.URL+"/api/stats")
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(raw), &doc); err != nil {
+		t.Fatalf("响应不是合法 JSON: %v\n%s", err, raw)
+	}
+
+	wantRatio := 5.0 / 115.0
+	checkRatio := func(where string, v any) {
+		f, ok := v.(float64)
+		if !ok {
+			t.Errorf("%s 的 cache_ratio = %v (%T), 想要数字", where, v, v)
+			return
+		}
+		if math.Abs(f-wantRatio) > 1e-9 {
+			t.Errorf("%s 的 cache_ratio = %v, 想要 %v", where, f, wantRatio)
+		}
+	}
+	checkRows := func(where string, arr []any, wantPresent bool) {
+		for i, rawRow := range arr {
+			row, ok := rawRow.(map[string]any)
+			if !ok {
+				t.Fatalf("%s[%d] 不是对象", where, i)
+			}
+			v, present := row["cache_ratio"]
+			if present != wantPresent {
+				if wantPresent {
+					t.Errorf("%s[%d] 缺少 cache_ratio", where, i)
+				} else {
+					t.Errorf("%s[%d] 不该带 cache_ratio（占比图不显示缓存占比）", where, i)
+				}
+				continue
+			}
+			if wantPresent {
+				checkRatio(fmt.Sprintf("%s[%d]", where, i), v)
+			}
+		}
+	}
+
+	// 必须带的三处
+	totals, ok := doc["totals"].(map[string]any)
+	if !ok {
+		t.Fatalf("totals 不是对象: %v", doc["totals"])
+	}
+	if v, present := totals["cache_ratio"]; present {
+		checkRatio("totals", v)
+	} else {
+		t.Errorf("totals 缺少 cache_ratio")
+	}
+	sessions, ok := doc["sessions"].([]any)
+	if !ok || len(sessions) == 0 {
+		t.Fatalf("sessions 形状不对: %v", doc["sessions"])
+	}
+	checkRows("sessions", sessions, true)
+
+	// 桶：只断言"字段在" —— **空桶的占比是 null（无定义），那是正确的**。
+	// 7d 窗口里只有今天那个桶有数据，前 6 个是空桶（fixture 的 metric 全部
+	// 落在同一个 captured_at 上），拿 5/115 去要求空桶会得到假红。
+	buckets, ok := doc["buckets"].([]any)
+	if !ok || len(buckets) == 0 {
+		t.Fatalf("buckets 形状不对: %v", doc["buckets"])
+	}
+	for i, rawRow := range buckets {
+		row, ok := rawRow.(map[string]any)
+		if !ok {
+			t.Fatalf("buckets[%d] 不是对象", i)
+		}
+		v, present := row["cache_ratio"]
+		if !present {
+			t.Errorf("buckets[%d] 缺少 cache_ratio", i)
+			continue
+		}
+		if v == nil {
+			continue // 空桶：比例无定义 → null
+		}
+		f, ok := v.(float64)
+		if !ok || f < 0 || f > 1 {
+			t.Errorf("buckets[%d].cache_ratio = %v, 想要 [0,1] 之间的数或 null", i, v)
+		}
+	}
+
+	// 不该带的三处（占比分解）
+	for _, key := range []string{"projects", "providers", "models"} {
+		arr, ok := doc[key].([]any)
+		if !ok {
+			t.Fatalf("%s 不是数组: %v", key, doc[key])
+		}
+		checkRows(key, arr, false)
 	}
 }

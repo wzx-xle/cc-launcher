@@ -463,6 +463,53 @@ func TestHumanizeTokens_Boundaries(t *testing.T) {
 	}
 }
 
+// tableColumn 按**列名**取出表格某一行某列的值。
+//
+// **为什么不用"取最后一列"**：桶表加一列（CACHE_PCT）就会让"最后一列"从
+// TOKENS 变成 CACHE_PCT —— 按位置取列的测试在加列时**静默地测错了东西**
+// （断言还在跑，只是测的是另一列）。按列名定位与加列无关。
+//
+// 参数：
+//   - headerFirst：表头**第一列**的名字（桶表是 "BUCKET"）—— 用来找到表头行
+//   - column：目标列的名字（"TOKENS"）—— 用来找列索引
+//   - rowPrefix：数据行的前缀（"TOTAL" / "09-24"）
+//
+// tabwriter 已把表头与数据行的字段 pad 对齐，所以索引一致。
+func tableColumn(t *testing.T, out string, headerFirst string, column string, rowPrefix string) string {
+	t.Helper()
+	lines := strings.Split(out, "\n")
+	var headerFields, rowFields []string
+	for _, l := range lines {
+		if headerFields == nil && strings.HasPrefix(l, headerFirst+" ") {
+			headerFields = strings.Fields(l)
+			continue
+		}
+		if rowFields == nil && strings.HasPrefix(l, rowPrefix+" ") {
+			rowFields = strings.Fields(l)
+		}
+	}
+	if headerFields == nil {
+		t.Fatalf("表头行 %q 未找到:\n%s", headerFirst, out)
+	}
+	if rowFields == nil {
+		t.Fatalf("数据行 %q 未找到:\n%s", rowPrefix, out)
+	}
+	idx := -1
+	for i, h := range headerFields {
+		if h == column {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		t.Fatalf("表头里没有列 %q:\n%s", column, out)
+	}
+	if idx >= len(rowFields) {
+		t.Fatalf("列 %q 的索引 %d 超出数据行字段数 %d:\n%s", column, idx, len(rowFields), out)
+	}
+	return rowFields[idx]
+}
+
 // TestFormatBucketTable_TokensSumColumn 覆盖 spec scenario "TOTAL_TOKENS column
 // shows the humanized per-bucket sum"。
 //
@@ -491,19 +538,8 @@ func TestFormatBucketTable_TokensSumColumn(t *testing.T) {
 			t.Errorf("output should contain %q (humanize Tokens sum), got:\n%s", want, out)
 		}
 	}
-	// 找 TOTAL 行,断言最后一个 field(经 tabwriter pad 后)等于 "2.50K"
-	var totalLine string
-	for _, l := range strings.Split(out, "\n") {
-		if strings.HasPrefix(l, "TOTAL ") {
-			totalLine = l
-			break
-		}
-	}
-	if totalLine == "" {
-		t.Fatalf("TOTAL row not found in output:\n%s", out)
-	}
-	totalFields := strings.Fields(totalLine)
-	if got := totalFields[len(totalFields)-1]; got != "2.50K" {
+	// TOTAL 行的 TOTAL_TOKENS 列 —— 按**列名**定位（见 tableColumn 的理由）
+	if got := tableColumn(t, out, "BUCKET", "TOKENS", "TOTAL"); got != "2.50K" {
 		t.Errorf("TOTAL row TOTAL_TOKENS column: want %q, got %q", "2.50K", got)
 	}
 
@@ -539,21 +575,9 @@ func TestFormatBucketTable_TotalSeparatorRemoved(t *testing.T) {
 	}
 	// TOTAL 行 TOTAL_TOKENS 列应等于 humanizeTokens(150) = "150"
 	// tabwriter Flush 后字段间已被 pad 为空格,strings.Fields 按任意空白切。
-	lines := strings.Split(out, "\n")
-	var totalLine string
-	for _, l := range lines {
-		if strings.HasPrefix(l, "TOTAL ") {
-			totalLine = l
-			break
-		}
-	}
-	if totalLine == "" {
-		t.Fatalf("TOTAL row not found in output:\n%s", out)
-	}
-	fields := strings.Fields(totalLine)
 	wantTokens := humanizeTokens(150)
-	if got := fields[len(fields)-1]; got != wantTokens {
-		t.Errorf("TOTAL row TOTAL_TOKENS column: want %q, got %q (full line=%q)", wantTokens, got, totalLine)
+	if got := tableColumn(t, out, "BUCKET", "TOKENS", "TOTAL"); got != wantTokens {
+		t.Errorf("TOTAL row TOTAL_TOKENS column: want %q, got %q", wantTokens, got)
 	}
 }
 

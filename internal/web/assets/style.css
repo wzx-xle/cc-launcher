@@ -79,12 +79,6 @@ html, body {
   overflow-x: hidden;
 }
 
-.wrap {
-  max-width: 1180px;
-  margin: 0 auto;
-  padding: 20px 16px 48px;
-}
-
 /* ---------- 顶栏 ---------- */
 
 .topbar {
@@ -786,9 +780,19 @@ tbody tr:last-child td { border-bottom: 0; }
   padding: 18px 20px 48px;
   overflow-x: hidden;
 }
-/* 用量视图保留原看板的"居中 + 限宽"（原来靠 .wrap） */
+/* 用量视图保留原看板的"居中 + 限宽"。
+ *
+ * **限宽是 1400px 不是 1180px**：1920px 视口下 content 有 1880px，1180 的
+ * 限宽让两侧各空 370px（合计 740px）白白浪费 —— 而这页要放四张宽表
+ * （会话明细 9 列、趋势图表格 8 列），每列都被挤窄 12%。
+ * 1400 在 1440px（覆盖面最广的笔记本分辨率）上几乎全宽，在 2560px 上仍
+ * 限宽（超宽的表格每列隔太远反而难读）。
+ *
+ * providers 视图**故意不限宽**：它的内容是 JSON 编辑器 + 卡片，编辑器
+ * 越宽越好。两个视图宽度不同不是问题（内容结构本来就不同）。
+ */
 #view-usage {
-  max-width: 1180px;
+  max-width: 1400px;
   margin: 0 auto;
 }
 .view[hidden] { display: none; }

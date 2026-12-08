@@ -27,6 +27,11 @@
    * 一致，而这件事在界面上看不出来，只有断言能守住。 */
   var rd = window.CCL.rangedate;
 
+  /* uf 是用量的**纯逻辑**（usageformat.js）—— 那个文件**必须先加载**。
+   * 拆分理由见 usageformat.js 的头部注释（usage.js 顶层碰 document，
+   * 没法进 node 单测；纯逻辑拆出去才测得了）。 */
+  var uf = window.CCL.usageFormat;
+
   /* 四类 token 的系列定义。颜色按固定槽位分配（不随筛选重排）。 */
   var SERIES = [
     { key: 'input',          label: '输入',     color: 'var(--series-1)' },
@@ -133,10 +138,6 @@
     return trimNum(n / 1e9) + 'B';
   }
 
-  function fmtPct(v) {
-    return ((Number(v) || 0) * 100).toFixed(1) + '%';
-  }
-
   function fmtTime(iso) {
     if (!iso) { return '—'; }
     var d = new Date(iso);
@@ -144,11 +145,6 @@
     var p = function (n) { return (n < 10 ? '0' : '') + n; };
     return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) +
       ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
-  }
-
-  function totalTokens(t) {
-    if (!t) { return 0; }
-    return (t.input || 0) + (t.output || 0) + (t.cache_creation || 0) + (t.cache_read || 0);
   }
 
   /* ------------------------------------------------------------------ */
@@ -622,11 +618,14 @@
     host.textContent = '';
     var t = data.totals || {};
     var cards = [
-      { label: '总词元', value: fmtCompact(totalTokens(t)), hero: true },
+      { label: '总词元', value: fmtCompact(uf.totalTokens(t)), hero: true },
       { label: '输入词元', value: fmtCompact(t.input) },
       { label: '输出词元', value: fmtCompact(t.output) },
       { label: '缓存写入', value: fmtCompact(t.cache_creation) },
       { label: '缓存读取', value: fmtCompact(t.cache_read) },
+      /* 缓存占比放在「缓存读取」之后 —— 缓存相关的卡聚在一起，读起来连贯。
+       * 它不是 hero（那是"总词元"）：占比是派生指标，不该抢主位。 */
+      { label: '缓存占比', value: uf.cacheRatioText(t) },
       { label: '会话数', value: fmtInt(t.sessions) }
     ];
     cards.forEach(function (c) {
@@ -682,7 +681,7 @@
     /* 轴上限 */
     var maxTok = 0;
     buckets.forEach(function (b) {
-      var tt = totalTokens(b);
+      var tt = uf.totalTokens(b);
       if (tt > maxTok) { maxTok = tt; }
     });
     if (maxTok <= 0) { maxTok = 1; }
@@ -845,7 +844,7 @@
    * 并排看着别扭；而且原始数字把气泡撑得很宽。
    */
   function bucketRows(b) {
-    var total = totalTokens(b);
+    var total = uf.totalTokens(b);
     var sessions = b.sessions || 0;
 
     if (total === 0 && sessions === 0) {
@@ -853,6 +852,14 @@
     }
 
     var rows = [{ value: fmtCompact(total), name: '总词元', strong: true }];
+    /* 缓存占比：紧跟总量之后 —— 读者先看"总量多少"和"其中多少是缓存"，
+     * 再看构成明细。
+     *
+     * **它不参与"零值行整行不渲染"**：各分项是"某一类词元的计数"，为 0 就
+     * 没有意义；缓存占比是**派生指标**，省略它就回到了"读者自己拿两个数做
+     * 除法"的老问题。（整桶全 0 的情形在上面已经走 placeholder 分支了。）
+     */
+    rows.push({ value: uf.cacheRatioText(b), name: '缓存占比' });
     SERIES.forEach(function (s) {
       var v = b[s.key] || 0;
       if (v > 0) {
@@ -879,7 +886,7 @@
     var table = el('table');
     var thead = el('thead');
     var hr = el('tr');
-    ['时间', '会话', '输入', '输出', '缓存写入', '缓存读取', '总词元'].forEach(function (h, i) {
+    ['时间', '会话', '输入', '输出', '缓存写入', '缓存读取', '总词元', '缓存占比'].forEach(function (h, i) {
       var th = el('th', i >= 1 ? 'num' : null, h);
       hr.appendChild(th);
     });
@@ -895,7 +902,8 @@
       tr.appendChild(el('td', 'num', fmtInt(b.output)));
       tr.appendChild(el('td', 'num', fmtInt(b.cache_creation)));
       tr.appendChild(el('td', 'num', fmtInt(b.cache_read)));
-      tr.appendChild(el('td', 'num', fmtInt(totalTokens(b))));
+      tr.appendChild(el('td', 'num', fmtInt(uf.totalTokens(b))));
+      tr.appendChild(el('td', 'num', uf.cacheRatioText(b)));
       tbody.appendChild(tr);
     });
     table.appendChild(tbody);
@@ -957,7 +965,7 @@
         x: labelW + plotW + 6, y: barY + barH - 2, class: 'tick'
       });
       val.setAttribute('fill', 'var(--text-secondary)');
-      val.textContent = fmtPct(r.token_share);
+      val.textContent = uf.fmtPct(r.token_share);
       root.appendChild(val);
 
       var hit = svg('rect', {
@@ -966,7 +974,7 @@
       hit.addEventListener('pointerenter', function (e) {
         showTip(e, r.name, [
           { color: 'var(--series-1)', value: fmtCompact(r.tokens), name: '词元' },
-          { value: fmtPct(r.token_share), name: '词元占比' }
+          { value: uf.fmtPct(r.token_share), name: '词元占比' }
         ]);
       });
       hit.addEventListener('pointermove', moveTip);
@@ -1001,7 +1009,7 @@
     var table = el('table');
     var thead = el('thead');
     var hr = el('tr');
-    var cols = ['时间', '项目', '提供商', '模型', '输入', '输出', '缓存写入', '缓存读取'];
+    var cols = ['时间', '项目', '提供商', '模型', '输入', '输出', '缓存写入', '缓存读取', '缓存占比'];
     cols.forEach(function (h, i) {
       hr.appendChild(el('th', i >= 4 ? 'num' : null, h));
     });
@@ -1019,6 +1027,7 @@
       tr.appendChild(el('td', 'num', fmtInt(r.output)));
       tr.appendChild(el('td', 'num', fmtInt(r.cache_creation)));
       tr.appendChild(el('td', 'num', fmtInt(r.cache_read)));
+      tr.appendChild(el('td', 'num', uf.cacheRatioText(r)));
       tbody.appendChild(tr);
     });
     table.appendChild(tbody);

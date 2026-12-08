@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -168,11 +167,15 @@ func runStatsWithQuery(base stats.Query, args []string) error {
 	}
 
 	if *fl.asJSON {
-		out, err := json.MarshalIndent(result, "", "  ")
+		// 走 stats.FormatJSON 而不是直接 json.MarshalIndent(result)：
+		// FormatJSON 负责在每行多带一个 cache_ratio（缓存占比），直接
+		// marshal Result 就没有它。两者输出的**结构一致**（字段顺序也一致），
+		// 差别只在这一个新增字段。
+		out, err := stats.FormatJSON(result)
 		if err != nil {
 			return err
 		}
-		fmt.Println(string(out))
+		fmt.Println(out)
 		return nil
 	}
 

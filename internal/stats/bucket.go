@@ -47,6 +47,21 @@ type BucketRow struct {
 	CacheRead    int64  `json:"cache_read_tokens"`
 }
 
+// TotalTokens 返回四类词元之和：输入 + 输出 + 缓存读 + 缓存写。
+//
+// 语义与 SessionStats.TotalTokens **逐字一致** —— 桶表与明细表报的是同一个量。
+func (r BucketRow) TotalTokens() int64 {
+	return r.InputTokens + r.OutputTokens + r.CacheRead + r.CacheCreate
+}
+
+// CacheRatio 返回缓存词元占总词元的比例；ok 为 false 表示总量为零（比例无定义）。
+//
+// 与 SessionStats.CacheRatio **共用同一个实现**（query.go 的 cacheRatio）——
+// 两套实现一旦分叉，CLI 的桶表与明细表就会报出不同的缓存占比。
+func (r BucketRow) CacheRatio() (float64, bool) {
+	return cacheRatio(r.InputTokens, r.OutputTokens, r.CacheRead, r.CacheCreate)
+}
+
 // QueryBucketSummary 返回时间桶聚合结果（per hour / per local calendar day）。
 //
 // **签名不变**（stats-query spec 有以本函数为名的场景）：等价于

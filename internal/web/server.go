@@ -310,11 +310,12 @@ type apiResponse struct {
 
 // apiTotals 是窗口内的汇总。
 type apiTotals struct {
-	Input         int64 `json:"input"`
-	Output        int64 `json:"output"`
-	CacheCreation int64 `json:"cache_creation"`
-	CacheRead     int64 `json:"cache_read"`
-	Sessions      int   `json:"sessions"`
+	Input         int64    `json:"input"`
+	Output        int64    `json:"output"`
+	CacheCreation int64    `json:"cache_creation"`
+	CacheRead     int64    `json:"cache_read"`
+	CacheRatio    *float64 `json:"cache_ratio"`
+	Sessions      int      `json:"sessions"`
 }
 
 // apiSession 是明细表的一行（与终端表列一一对应）。
@@ -327,18 +328,20 @@ type apiSession struct {
 	Output        int64     `json:"output"`
 	CacheCreation int64     `json:"cache_creation"`
 	CacheRead     int64     `json:"cache_read"`
+	CacheRatio    *float64  `json:"cache_ratio"`
 }
 
 // apiBucket 是趋势图的一个时间桶。
 type apiBucket struct {
-	Label         string `json:"label"`
-	BucketISO     string `json:"bucket_iso"`
-	IsCurrent     bool   `json:"is_current"`
-	Sessions      int64  `json:"sessions"`
-	Input         int64  `json:"input"`
-	Output        int64  `json:"output"`
-	CacheCreation int64  `json:"cache_creation"`
-	CacheRead     int64  `json:"cache_read"`
+	Label         string   `json:"label"`
+	BucketISO     string   `json:"bucket_iso"`
+	IsCurrent     bool     `json:"is_current"`
+	Sessions      int64    `json:"sessions"`
+	Input         int64    `json:"input"`
+	Output        int64    `json:"output"`
+	CacheCreation int64    `json:"cache_creation"`
+	CacheRead     int64    `json:"cache_read"`
+	CacheRatio    *float64 `json:"cache_ratio"`
 }
 
 // apiShare 是占比表的一项。
@@ -587,6 +590,8 @@ func (s *Server) handleAPIStats(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 缓存占比：总量为零时是 **null**（比例无定义）—— 字段仍然在，
+	// 「无定义」是**展示层**的事（前端拿 total==0 决定显示占位符还是 0%）。
 	resp := apiResponse{
 		Window:      win.label,
 		Since:       mainRes.Since,
@@ -597,6 +602,7 @@ func (s *Server) handleAPIStats(w http.ResponseWriter, r *http.Request) {
 			Output:        mainRes.Totals.OutputTokens,
 			CacheCreation: mainRes.Totals.CacheCreate,
 			CacheRead:     mainRes.Totals.CacheRead,
+			CacheRatio:    stats.RatioPtr(mainRes.Totals.CacheRatio()),
 			Sessions:      int(sessionCount),
 		},
 		Sessions:  toAPISessions(mainRes.Sessions),
@@ -639,6 +645,8 @@ func toAPISessions(rows []stats.SessionStats) []apiSession {
 		if r.StartedAt != nil {
 			started = *r.StartedAt
 		}
+		// 缓存占比：总量为零时是 **null**（比例无定义）—— 字段仍然在，
+		// 「无定义」是**展示层**的事（前端拿 total==0 决定显示占位符还是 0%）。
 		out = append(out, apiSession{
 			StartedAt:     started,
 			Project:       orUnknown(r.Project),
@@ -648,6 +656,7 @@ func toAPISessions(rows []stats.SessionStats) []apiSession {
 			Output:        r.OutputTokens,
 			CacheCreation: r.CacheCreate,
 			CacheRead:     r.CacheRead,
+			CacheRatio:    stats.RatioPtr(r.CacheRatio()),
 		})
 	}
 	return out
@@ -678,6 +687,7 @@ func toAPIBuckets(rows []stats.BucketRow, kind string) []apiBucket {
 			Output:        r.OutputTokens,
 			CacheCreation: r.CacheCreate,
 			CacheRead:     r.CacheRead,
+			CacheRatio:    stats.RatioPtr(r.CacheRatio()),
 		})
 	}
 	if kind == "hour" {

@@ -10,12 +10,12 @@ import (
 
 // FormatTable 把 Result 渲染成文本表格（人类可读）。
 //
-// 列选择根据 GroupBy 调整：
-//   - "session"     → STARTED | PROJECT | PROVIDER | MODEL | IN | OUT | CACHE_CRE | CACHE_READ
-//   - "project"     → PROJECT | IN | OUT | CACHE_CRE | CACHE_READ
-//   - "provider"    → PROVIDER | IN | OUT | CACHE_CRE | CACHE_READ
-//   - "model"       → MODEL | IN | OUT | CACHE_CRE | CACHE_READ
-//   - "project+provider" → PROJECT | PROVIDER | IN | OUT | CACHE_CRE | CACHE_READ
+// 列选择根据 GroupBy 调整（**CACHE_PCT 一律在末尾**）：
+//   - "session"     → STARTED | PROJECT | PROVIDER | MODEL | IN | OUT | CACHE_CRE | CACHE_READ | CACHE_PCT
+//   - "project"     → PROJECT | IN | OUT | CACHE_CRE | CACHE_READ | CACHE_PCT
+//   - "provider"    → PROVIDER | IN | OUT | CACHE_CRE | CACHE_READ | CACHE_PCT
+//   - "model"       → MODEL | IN | OUT | CACHE_CRE | CACHE_READ | CACHE_PCT
+//   - "project+provider" → PROJECT | PROVIDER | IN | OUT | CACHE_CRE | CACHE_READ | CACHE_PCT
 //
 // **没有 COST 列**：用的都是第三方模型，报的 cost 折算不准（drop-cost-rename-token §D1）。
 //
@@ -26,7 +26,7 @@ func FormatTable(w io.Writer, r *Result) {
 
 	switch r.GroupBy {
 	case "model":
-		writeTable(tw, []string{"MODEL", "IN", "OUT", "CACHE_CRE", "CACHE_READ"},
+		writeTable(tw, []string{"MODEL", "IN", "OUT", "CACHE_CRE", "CACHE_READ", "CACHE_PCT"},
 			func(s SessionStats) []string {
 				return []string{
 					s.Model,
@@ -34,10 +34,11 @@ func FormatTable(w io.Writer, r *Result) {
 					fmt.Sprintf("%d", s.OutputTokens),
 					fmt.Sprintf("%d", s.CacheCreate),
 					fmt.Sprintf("%d", s.CacheRead),
+					humanizeRatio(s.CacheRatio()),
 				}
 			}, r.Sessions, r.Totals)
 	case "project":
-		writeTable(tw, []string{"PROJECT", "IN", "OUT", "CACHE_CRE", "CACHE_READ"},
+		writeTable(tw, []string{"PROJECT", "IN", "OUT", "CACHE_CRE", "CACHE_READ", "CACHE_PCT"},
 			func(s SessionStats) []string {
 				return []string{
 					s.Project,
@@ -45,10 +46,11 @@ func FormatTable(w io.Writer, r *Result) {
 					fmt.Sprintf("%d", s.OutputTokens),
 					fmt.Sprintf("%d", s.CacheCreate),
 					fmt.Sprintf("%d", s.CacheRead),
+					humanizeRatio(s.CacheRatio()),
 				}
 			}, r.Sessions, r.Totals)
 	case "provider":
-		writeTable(tw, []string{"PROVIDER", "IN", "OUT", "CACHE_CRE", "CACHE_READ"},
+		writeTable(tw, []string{"PROVIDER", "IN", "OUT", "CACHE_CRE", "CACHE_READ", "CACHE_PCT"},
 			func(s SessionStats) []string {
 				return []string{
 					s.Provider,
@@ -56,10 +58,11 @@ func FormatTable(w io.Writer, r *Result) {
 					fmt.Sprintf("%d", s.OutputTokens),
 					fmt.Sprintf("%d", s.CacheCreate),
 					fmt.Sprintf("%d", s.CacheRead),
+					humanizeRatio(s.CacheRatio()),
 				}
 			}, r.Sessions, r.Totals)
 	case "project+provider":
-		writeTable(tw, []string{"PROJECT", "PROVIDER", "IN", "OUT", "CACHE_CRE", "CACHE_READ"},
+		writeTable(tw, []string{"PROJECT", "PROVIDER", "IN", "OUT", "CACHE_CRE", "CACHE_READ", "CACHE_PCT"},
 			func(s SessionStats) []string {
 				return []string{
 					s.Project,
@@ -68,10 +71,11 @@ func FormatTable(w io.Writer, r *Result) {
 					fmt.Sprintf("%d", s.OutputTokens),
 					fmt.Sprintf("%d", s.CacheCreate),
 					fmt.Sprintf("%d", s.CacheRead),
+					humanizeRatio(s.CacheRatio()),
 				}
 			}, r.Sessions, r.Totals)
 	default: // "session"
-		writeTable(tw, []string{"STARTED", "PROJECT", "PROVIDER", "MODEL", "IN", "OUT", "CACHE_CRE", "CACHE_READ"},
+		writeTable(tw, []string{"STARTED", "PROJECT", "PROVIDER", "MODEL", "IN", "OUT", "CACHE_CRE", "CACHE_READ", "CACHE_PCT"},
 			func(s SessionStats) []string {
 				// TOTAL 行的 StartedAt 是 nil（sumSessions 不设），首列留空；
 				// 真实 session 行 nil 也按空处理（防御性）。
@@ -88,6 +92,7 @@ func FormatTable(w io.Writer, r *Result) {
 					fmt.Sprintf("%d", s.OutputTokens),
 					fmt.Sprintf("%d", s.CacheCreate),
 					fmt.Sprintf("%d", s.CacheRead),
+					humanizeRatio(s.CacheRatio()),
 				}
 			}, r.Sessions, r.Totals)
 	}
@@ -129,11 +134,89 @@ func writeTable(w *tabwriter.Writer, headers []string,
 	}
 }
 
+// jsonSession 是 --json 输出里 session 行的形状：在 SessionStats 的字段之外
+// 多带一个缓存占比。
+//
+// **为什么用嵌入包装、而不是给 SessionStats 加字段**：SessionStats 上已经有
+// CacheRatio() 方法（同名不能共存），而给内部模型加一个只在输出边界才用的
+// 派生列，会让"这个结构到底是查询结果还是输出文档"变得含糊。
+// 嵌入包装只在**输出**这一层加这一项：SessionStats 的字段由嵌入自动平铺
+// （以后 SessionStats 加字段，这里自动跟上，不会漏）。
+type jsonSession struct {
+	SessionStats
+	// CacheRatio 是缓存占比（0~1）；**nil 表示总量为零、比例无定义** ——
+	// 区别于 0（测到了，比例正好是 0）。JSON 里就是 null。
+	CacheRatio *float64 `json:"cache_ratio"`
+}
+
+// jsonBucketRow 是 --json 输出里桶行的形状：与 jsonSession 同理。
+type jsonBucketRow struct {
+	BucketRow
+	CacheRatio *float64 `json:"cache_ratio"`
+}
+
+// RatioPtr 把 (比例, 是否无定义) 转成 *float64：nil = 无定义。
+//
+// **为什么是指针而不是 0**：0 说的是"测到了，比例正好是 0"，nil 说的是"这一格
+// 没有数据"。两者在界面上要显示成不同的东西（「0.0%」与「—」），所以数据层
+// 也得能区分 —— 而**字段仍然在**（不是省略），前端照样直接读。
+//
+// web 层也用它（internal/web 的 /api/stats 响应），保证两个出口对"无定义"的
+// 表示**完全一致**。
+func RatioPtr(ratio float64, ok bool) *float64 {
+	if !ok {
+		return nil
+	}
+	return &ratio
+}
+
 // FormatJSON 把 Result 渲染成 JSON 字符串（含缩进）。
 //
 // jq 友好：sessions 数组每个元素包含完整字段；totals 是聚合行。
+//
+// **每行多带一个 cache_ratio**（0~1；总量为零时是 null）—— JSON 的消费者
+// 不必自己拿四个计数字段做除法。桶行同理。
 func FormatJSON(r *Result) (string, error) {
-	b, err := json.MarshalIndent(r, "", "  ")
+	sessions := make([]jsonSession, 0, len(r.Sessions))
+	for _, s := range r.Sessions {
+		ratio, ok := s.CacheRatio()
+		sessions = append(sessions, jsonSession{SessionStats: s, CacheRatio: RatioPtr(ratio, ok)})
+	}
+	totalsRatio, totalsOK := r.Totals.CacheRatio()
+	totals := jsonSession{SessionStats: r.Totals, CacheRatio: RatioPtr(totalsRatio, totalsOK)}
+
+	var bucketRows []jsonBucketRow
+	if r.BucketRows != nil {
+		bucketRows = make([]jsonBucketRow, 0, len(r.BucketRows))
+		for _, b := range r.BucketRows {
+			ratio, ok := b.CacheRatio()
+			bucketRows = append(bucketRows, jsonBucketRow{BucketRow: b, CacheRatio: RatioPtr(ratio, ok)})
+		}
+	}
+	var bucketTotals *jsonBucketRow
+	if r.BucketTotals != nil {
+		ratio, ok := r.BucketTotals.CacheRatio()
+		bucketTotals = &jsonBucketRow{BucketRow: *r.BucketTotals, CacheRatio: RatioPtr(ratio, ok)}
+	}
+
+	// **嵌入 *Result**：Result 的字段（since / group_by / …）自动平铺；
+	// 外层显式声明的 sessions / totals / bucket_rows 遮蔽掉嵌入的同名项。
+	// 这样以后 Result 加字段，JSON 自动跟上 —— 不用在这里复制一份字段清单
+	// （复制清单是"漏一个字段"的经典来源）。
+	out := struct {
+		*Result
+		Sessions     []jsonSession   `json:"sessions"`
+		Totals       jsonSession     `json:"totals"`
+		BucketRows   []jsonBucketRow `json:"bucket_rows,omitempty"`
+		BucketTotals *jsonBucketRow  `json:"bucket_totals,omitempty"`
+	}{
+		Result:       r,
+		Sessions:     sessions,
+		Totals:       totals,
+		BucketRows:   bucketRows,
+		BucketTotals: bucketTotals,
+	}
+	b, err := json.MarshalIndent(out, "", "  ")
 	if err != nil {
 		return "", err
 	}
@@ -179,6 +262,21 @@ func humanizeTokens(n int64) string {
 	}
 }
 
+// humanizeRatio 把缓存占比渲染成一位小数的百分比（"97.2%"）。
+//
+// **ok 为 false（总量为零）时返回 "-"**：ASCII 占位符 —— 终端表格要对齐，
+// 而且终端输出整体是 ASCII 的（表头是 CACHE_CRE / TOKENS）。
+// 语义是"这一格没有数据"，不是"占比是 0"：后者会让人以为测到了、值正好是 0。
+//
+// **精度必须与网页侧一致**（那边用 fmtPct，也是一位小数）：一个 "97%" 一个
+// "97.2%" 会被当成两个不同的数。
+func humanizeRatio(ratio float64, ok bool) string {
+	if !ok {
+		return "-"
+	}
+	return fmt.Sprintf("%.1f%%", ratio*100)
+}
+
 func trimK(v float64) string {
 	switch {
 	case v < 10:
@@ -192,10 +290,11 @@ func trimK(v float64) string {
 
 // FormatBucketTable 渲染桶聚合表(决策 stats-time-buckets §1.4):
 //
-//   - 表头:BUCKET | SESSIONS | IN | OUT | CACHE_CRE | CACHE_READ | TOKENS
+//   - 表头:BUCKET | SESSIONS | IN | OUT | CACHE_CRE | CACHE_READ | TOKENS | CACHE_PCT
 //   - hourly 模式(任一行 IsCurrent=true)→ 表头下追加注 "(* = 当前小时,数据仍在累计)"
 //   - 数据行:Label / 数值字段(IN/OUT/CACHE/CRE/READ humanize) /
 //     TOKENS 列 = humanize(IN+OUT+CACHE_CRE+CACHE_READ)
+//   - CACHE_PCT 列 = 该行缓存词元占总词元的比例(一位小数;总量为零时是 "-")
 //   - TOTAL 行:Label="TOTAL",数值字段 humanize,TOKENS 列同样 humanize 总和
 //     （列名 TOKENS 与汇总行的标签 TOTAL 是两回事：前者是这一行的合计，
 //     后者是所有行的合计 —— 同名会让人分不清）
@@ -220,30 +319,30 @@ func FormatBucketTable(w io.Writer, rows []BucketRow, totals *BucketRow) {
 		}
 	}()
 
-	fmt.Fprintln(tw, "BUCKET\tSESSIONS\tIN\tOUT\tCACHE_CRE\tCACHE_READ\tTOKENS")
+	fmt.Fprintln(tw, "BUCKET\tSESSIONS\tIN\tOUT\tCACHE_CRE\tCACHE_READ\tTOKENS\tCACHE_PCT")
 
 	for _, r := range rows {
-		t := r.InputTokens + r.OutputTokens + r.CacheCreate + r.CacheRead
-		fmt.Fprintf(tw, "%s\t%d\t%s\t%s\t%s\t%s\t%s\n",
+		fmt.Fprintf(tw, "%s\t%d\t%s\t%s\t%s\t%s\t%s\t%s\n",
 			r.Label,
 			r.Sessions,
 			humanizeTokens(r.InputTokens),
 			humanizeTokens(r.OutputTokens),
 			humanizeTokens(r.CacheCreate),
 			humanizeTokens(r.CacheRead),
-			humanizeTokens(t),
+			humanizeTokens(r.TotalTokens()),
+			humanizeRatio(r.CacheRatio()),
 		)
 	}
 
 	if totals != nil {
-		t := totals.InputTokens + totals.OutputTokens + totals.CacheCreate + totals.CacheRead
-		fmt.Fprintf(tw, "TOTAL\t%d\t%s\t%s\t%s\t%s\t%s\n",
+		fmt.Fprintf(tw, "TOTAL\t%d\t%s\t%s\t%s\t%s\t%s\t%s\n",
 			totals.Sessions,
 			humanizeTokens(totals.InputTokens),
 			humanizeTokens(totals.OutputTokens),
 			humanizeTokens(totals.CacheCreate),
 			humanizeTokens(totals.CacheRead),
-			humanizeTokens(t),
+			humanizeTokens(totals.TotalTokens()),
+			humanizeRatio(totals.CacheRatio()),
 		)
 	}
 }
