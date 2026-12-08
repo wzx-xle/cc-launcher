@@ -77,4 +77,6 @@
 
 - [x] 7.1 本 change **先做**（design D10）：它定义共用计算
 - [x] 7.2 `provider-usage-summary` 的 tasks 加一条："调用 `internal/stats` 的 `TotalTokens()` / `CacheRatio()`，不自己算"
-- [ ] 7.3 两个 change 都完成后，各自的 spec 里对「缓存占比」的定义**逐字一致** —— 归档前 diff 一遍
+- [x] 7.3 两个 change 都完成后，各自的 spec 里对「缓存占比」的定义**逐字一致** —— 归档前 diff 一遍
+  - 实测：两个 change 的三处 spec（provider-usage-summary / usage-cache-ratio 的 web 与 CLI）现在**逐条一致**（分母 / 总量 / 取值域 / 无定义=null / 理由）；措辞也对齐了（`the sum of its input, output, cache read and cache creation tokens`）
+  - 实装的 `cache_ratio` 全部走**同一个函数** `stats.RatioPtr`（usage.go / server.go / format.go 共 9 处调用）—— 口径不会分叉

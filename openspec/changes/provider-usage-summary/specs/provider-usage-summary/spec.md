@@ -30,9 +30,9 @@ The current week MUST start on the Monday of the calendar week that contains the
 
 Every window MUST be derived from the clock of the server, in the time zone of the server, and the document MUST carry the calendar date the current day starts on and the calendar date the current week starts on, so that a consumer never has to derive those dates itself.
 
-Every window MUST report the total tokens of that window as the sum of its input tokens, its output tokens, its cache read tokens and its cache creation tokens, and MUST report those four counts as well.
+Every window MUST report the total tokens of that window as the sum of its input, output, cache read and cache creation tokens, and MUST report those four counts as well.
 
-Every window MUST report the cache share of that window as the share of its total tokens that the cache read tokens and the cache creation tokens account for, and MUST report that share as a fraction between zero and one, and MUST report it as null when the total tokens of that window are zero, because a share of nothing is undefined rather than zero.
+Every window MUST report the cache share of that window as the share of that window's total tokens that its cache read tokens and its cache creation tokens account for, and MUST report that share as a fraction between zero and one, and MUST report it as null when the total tokens of that window are zero, because a share of nothing is undefined rather than zero.
 
 A window MUST count the tokens a session consumed inside that window, not only the tokens of the sessions that started inside it, so that tokens a long-running session consumes after midnight belong to the new day.
 
