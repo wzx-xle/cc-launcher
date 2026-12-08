@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   - 顺带删掉 `.wrap` 那条已无人使用的 CSS 规则（原看板时代的遗留，限宽的真源现在是 `#view-usage`）
 
 ### Tests
+- **`bin/verify-console-e2e.sh`**：`KEEP=1` 现在**连数据一起留** —— `cleanup()` 原来只按 KEEP 决定删不删容器，却**无条件** `rm -rf` 临时目录；而 telemetry.db 是从那个目录**挂载**进容器的，源目录一删容器里的数据就没了 → 页面报 "telemetry db 不存在"。也就是说「保留容器自己点」这个功能一直是**坏着**的（2026-12-08 实测：保留的容器打开就是 500）
 - **`internal/stats/ratio_test.go`**（新增）：`TotalTokens` / `CacheRatio` 的口径、总量为零时 `ok == false`、两个结构（`SessionStats` / `BucketRow`）对**同样的数值**给出**同样的比例**（防两套实现分叉）
 - **`internal/stats/ratio_test.go`**：CLI 两张表的 `CACHE_PCT` 列在**末尾**（既有列顺序不动）、已知数值 → `97.2%`、全零行 → `-`；`--json` 的 `cache_ratio` 键集**双向断言**（多一个少一个都红）
 - **`internal/stats/bucket_test.go`**：既有测试的"取最后一列"改为**按列名定位** —— 加一列就会让"最后一列"从 `TOKENS` 变成 `CACHE_PCT`，位置取列的测试会**静默地测错东西**（断言还在跑，只是测的是另一列）

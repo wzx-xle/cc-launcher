@@ -101,10 +101,18 @@ docker run -d --name "$CTR" -p "127.0.0.1:$PORT:4318" \
     -v "$STATE_DIR:/home/test/.cc-launcher" "$IMG" >/dev/null
 
 cleanup() {
+    # **KEEP=1 时两样都要留着**：容器**和**它的数据源目录。
+    #
+    # 曾经只按 KEEP 决定删不删容器，却**无条件** `rm -rf "$CTX"` —— 而
+    # telemetry.db 是从 $CTX 里**挂载**进容器的（`-v "$STATE_DIR:/home/test/.cc-launcher"`），
+    # 源目录一删，容器里的数据就没了 → 页面报 "telemetry db 不存在"，
+    # KEEP=1「留着容器自己点」这个功能等于**坏着**（2026-12-08 实测）。
     if [ "${KEEP:-0}" != "1" ]; then
         docker rm -f "$CTR" >/dev/null 2>&1 || true
+        rm -rf "$CTX"
+    else
+        printf '\n容器与数据都保留着：%s（数据在 %s）\n' "$CTR" "$CTX"
     fi
-    rm -rf "$CTX"
 }
 trap cleanup EXIT INT TERM
 
