@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.29.0] - 2026-12-08 — usage-cache-ratio + provider-usage-summary
+
 ### Features
 - **用量视图与 `ccl stats` 补上「缓存占比」**：KPI 区多一张「缓存占比」卡、趋势图悬停气泡多一行、会话明细表多一列、`ccl stats` 两张表多一列 `CACHE_PCT`
   - **为什么**：缓存命中在 Claude Code 的用量里占绝对主导（实测本机 90 天里 **97%~99%**），但这个事实**只以绝对值散落在各处** —— 读者要自己拿"缓存读 36M / 总量 37M"做除法才知道。而它恰恰是最容易被误读的量：**缓存命中几乎不花钱，输出 token 才贵**；只看绝对值会得出"我今天用了 3700 万词元、额度掉得真快"的错误结论
