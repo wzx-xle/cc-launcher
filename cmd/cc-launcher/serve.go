@@ -196,6 +196,11 @@ func runServe(args []string) error {
 		QuotaStore:         quota.NewStore(stateBaseDir),
 		ProjectsDir:        projectsDir,
 		TrashDir:           trashDir,
+		// 页头显示的版本号 = 本 daemon 二进制的版本（ldflags 注入的
+		// `git describe --tags`）。显示的是**服务这个页面的那个二进制**的版本
+		// —— daemon 常常比用户手里的 ccl 旧（用户升级了但没重启 daemon），
+		// 页面上写着哪个版本，排查时就不用猜。
+		Version: Version,
 	})
 	if err != nil {
 		// 看板不可用不该阻断 daemon（OTel 采集是主路径）。

@@ -685,6 +685,14 @@ tbody tr:last-child td { border-bottom: 0; }
   letter-spacing: -0.01em;
 }
 
+/* 页头的版本号：主题开关前面。弱化成次要信息，别跟标题抢注意力。 */
+.app-version {
+  color: var(--text-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
 .nav {
   display: flex;
   gap: 4px;

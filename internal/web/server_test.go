@@ -163,12 +163,22 @@ func newTestServer(t *testing.T) (*httptest.Server, *Server, string) {
 // newTestServerWithDB 造一个 web.Server + mux，db 由 build 决定（临时目录里）。
 func newTestServerWithDB(t *testing.T, build func(*testing.T, string)) (*httptest.Server, *Server, string) {
 	t.Helper()
+	return newTestServerOpts(t, build, Options{})
+}
+
+// newTestServerOpts 造一个 web.Server + mux，额外给 Options 补字段
+// （DBPath / TokenPath 由这里填，调用方不用管）。
+func newTestServerOpts(t *testing.T, build func(*testing.T, string), extra Options) (*httptest.Server, *Server, string) {
+	t.Helper()
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "telemetry.db")
 	build(t, dbPath)
-	tokenPath := filepath.Join(dir, TokenFileName)
 
-	srv, err := NewServer(Options{DBPath: dbPath, TokenPath: tokenPath})
+	opts := extra
+	opts.DBPath = dbPath
+	opts.TokenPath = filepath.Join(dir, TokenFileName)
+
+	srv, err := NewServer(opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +186,7 @@ func newTestServerWithDB(t *testing.T, build func(*testing.T, string)) (*httptes
 	srv.Mount(mux)
 	ts := httptest.NewServer(mux)
 	t.Cleanup(ts.Close)
-	return ts, srv, tokenPath
+	return ts, srv, opts.TokenPath
 }
 
 // TestTokenFile_Created 断言首次启动生成 64 位 hex token + 0600 权限。
@@ -698,6 +708,45 @@ func TestAPI_ShareUnknownWithTokensKept(t *testing.T) {
 		if !found {
 			t.Errorf("%s 的占比里应有带词元的「未知」: %+v", dim.name, dim.rows)
 		}
+	}
+}
+
+// TestUI_ShowsVersion 断言页头显示 ccl 的版本号。
+//
+// 版本号由 cmd 层传进来（main.Version = ldflags 注入的 `git describe --tags`）。
+// 页面上写的是**服务这个页面的 daemon 二进制**的版本 —— daemon 常常比用户
+// 手里那份 ccl 旧（用户升级了但没重启 daemon），排查时不用猜。
+//
+// 前导 "v" 去掉：本仓的 CHANGELOG 段与 release notes 都是不带 "v" 的写法
+// （`## [0.28.3]`），页头跟着走；后面的部分原样保留（领先于 tag 时的
+// `-6-gabc1234`、脏工作区的 `-dirty` 正是排障要看的）。
+func TestUI_ShowsVersion(t *testing.T) {
+	ts, srv, _ := newTestServerOpts(t, makeTestDB, Options{Version: "v9.9.9-3-gabc1234"})
+	jar, _ := newJar()
+	client := &http.Client{Jar: jar}
+	resp, _ := client.Get(ts.URL + "/ui?token=" + srv.Token())
+	resp.Body.Close()
+
+	raw := fetchRaw(t, client, ts.URL+"/ui")
+	if !strings.Contains(raw, "Version: 9.9.9-3-gabc1234") {
+		t.Fatalf("页头应显示版本号 9.9.9-3-gabc1234")
+	}
+	if strings.Contains(raw, "__APP_VERSION__") {
+		t.Fatalf("版本号占位符没被替换")
+	}
+}
+
+// TestUI_VersionDefaultsToDev 断言没注入版本号时显示 dev（而不是空着）。
+func TestUI_VersionDefaultsToDev(t *testing.T) {
+	ts, srv, _ := newTestServerOpts(t, makeTestDB, Options{})
+	jar, _ := newJar()
+	client := &http.Client{Jar: jar}
+	resp, _ := client.Get(ts.URL + "/ui?token=" + srv.Token())
+	resp.Body.Close()
+
+	raw := fetchRaw(t, client, ts.URL+"/ui")
+	if !strings.Contains(raw, "Version: dev") {
+		t.Fatalf("没注入版本号时应显示 dev")
 	}
 }
 

@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Features
+- **控制台页头显示 ccl 的版本号**（主题开关前面）：`Version: 0.28.3`
+  - **为什么**：本机的 daemon 是**常驻进程** —— 用户升级了 `ccl` 但还没重启 daemon 时，页面上跑的还是**旧二进制**。这时候用户看到的行为对不上自己刚装的版本 → 不知道该重启 daemon 还是改配置；提 issue 时也说不清"哪个版本的行为"，排查来回问一轮
+  - **版本号从哪来**：`main.Version`（ldflags 注入的 `git describe --tags`）—— **本来就有**，只是没送到页面上。现在由 cmd 层经 `web.Options.Version` 传进 web 包（web 不能反向依赖 cmd）
+  - **显示的是 daemon 那个二进制的版本** —— 正是要显示的那个：daemon 常常比用户手里那份 ccl 旧，页面上写清楚是哪个在服务
+  - **前导 "v" 去掉**：本仓的 CHANGELOG 段（`## [0.28.3]`）与 release notes 都是不带 "v" 的写法，页头跟着走；后面的部分**原样保留**（领先于 tag 时的 `-6-g2f479e9`、脏工作区的 `-dirty` 正是排障要看的）
+  - **没注入版本号时显示 `dev`**（而不是留空 —— 空着看起来像坏了）
+
+### Tests
+- **`internal/web/server_test.go`**：新增 `TestUI_ShowsVersion`（页头显示版本号 + 占位符没漏）与 `TestUI_VersionDefaultsToDev`（没注入时显示 dev）
+- **`internal/web/e2e/console.test.mjs`**：新增「页头：版本号显示在主题开关前面」—— 非空版本号 + **位置在主题开关前面**（boundingBox 比较）
+- **全量 e2e 40/40 通过**（容器里跑，`bin/verify-console-e2e.sh`）
+
+### OpenSpec
+- **新增 `console-version-display` change**（`openspec/changes/console-version-display/`）：`web-config-console` spec 改写 "the dashboard is a four-view console with a top navigation bar" —— 顶栏 MUST 以 `Version: <version>` 报告服务这个页面的二进制版本，位置在主题开关前面；没注入版本号的构建 MUST 报告 `dev`
+
 ## [0.28.3] - 2026-12-08 — trend-segment-min-height
 
 ### Fix

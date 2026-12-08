@@ -391,6 +391,7 @@ Each view MUST consist of a left column holding a list of objects and a right co
 The sessions view MUST hold a list of session projects in its left column and the sessions of all projects in its right column.
 
 The console's scripts and stylesheets MUST be embedded in the binary and MUST NOT be fetched from the internet. The console MUST NOT introduce a front-end build step: its assets MUST be plain files embedded with `go:embed`.
+The top bar MUST report the version of the binary that serves the page, as a `Version: <version>` label placed before the theme toggle. The version MUST be the one injected into that binary at build time; the page MUST NOT report a version of its own, because the daemon serving the console is frequently older than the launcher the user just upgraded, and the label is what tells the two apart. A build with no version injected MUST report `dev`.
 
 #### Scenario: switching views changes the visible content
 
@@ -411,4 +412,8 @@ The console's scripts and stylesheets MUST be embedded in the binary and MUST NO
 
 - **WHEN** a client loads the console with no outbound network access
 - **THEN** the page renders fully, with every script and stylesheet served by the daemon
+
+#### Scenario: the top bar reports the serving binary's version
+- **WHEN** a client loads the console
+- **THEN** the top bar shows a `Version: <version>` label ahead of the theme toggle, carrying the version injected into the binary that served the page
 

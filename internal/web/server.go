@@ -52,6 +52,12 @@ type Options struct {
 	//
 	// 空 = 不提供删除能力（写接口返回 503）。
 	TrashDir string
+
+	// Version 是 ccl 的版本号，显示在页头（主题开关前面）。
+	//
+	// 由 cmd 层把 main.Version（ldflags 注入的 `git describe --tags`）传进来
+	// —— web 包不能反向依赖 cmd 包。空 = 按 "dev" 显示。
+	Version string
 }
 
 // Server 是看板的 HTTP handler 集合。
@@ -788,7 +794,7 @@ func (s *Server) handleUI(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	data, err := indexHTML()
+	data, err := indexHTML(s.opts.Version)
 	if err != nil {
 		http.Error(w, "read asset: "+err.Error(), http.StatusInternalServerError)
 		return

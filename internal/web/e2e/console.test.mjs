@@ -240,6 +240,25 @@ test('页面加载：四个视图都在，没有任何报错', async () => {
   assertNoErrors('加载');
 });
 
+/* 页头的版本号：显示的是**服务这个页面的 daemon 二进制**的版本。
+ *
+ * 为什么页头要写版本号：daemon 常常比用户手里那份 ccl 旧（用户升级了但没
+ * 重启 daemon），页面上写着哪个版本，排查时就不用猜。 */
+test('页头：版本号显示在主题开关前面', async () => {
+  resetErrors();
+  const ver = (await page.locator('#app-version').innerText()).trim();
+  assert.ok(/^Version: \S+/.test(ver), '页头应有版本号，实际：' + ver);
+  assert.ok(!ver.includes('__APP_VERSION__'), '版本号占位符没被替换：' + ver);
+
+  /* 位置：在主题开关前面 */
+  const vBox = await page.locator('#app-version').boundingBox();
+  const tBox = await page.locator('#theme-toggle').boundingBox();
+  assert.ok(vBox && tBox, '版本号或主题按钮没渲染');
+  assert.ok(vBox.x + vBox.width <= tBox.x + 1,
+    '版本号应在主题开关前面，实际 version.x=' + vBox.x + ' theme.x=' + tBox.x);
+  assertNoErrors('页头版本号');
+});
+
 /* visibleButtons 返回视图里**可见**的按钮。
  *
  * 为什么只点可见的：筛选框里的清空按钮（×）在输入框为空时是 hidden 的

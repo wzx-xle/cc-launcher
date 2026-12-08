@@ -20,6 +20,10 @@
       <button type="button" class="nav-btn" data-view="sessions" aria-pressed="false">会话</button>
     </nav>
     <span style="flex:1"></span>
+    <!-- 版本号：显示的是**服务这个页面的 daemon 二进制**的版本（cmd 层把
+         main.Version 传进来，服务端替换占位符）。daemon 常常比用户手里的 ccl
+         旧（升级了没重启 daemon）—— 页面上写着哪个版本，排查时不用猜。 -->
+    <span class="app-version" id="app-version" title="ccl 版本">Version: __APP_VERSION__</span>
     <button class="btn ghost" id="theme-toggle" title="切换浅色 / 深色">◐ 主题</button>
   </header>
 
