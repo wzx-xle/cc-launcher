@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fix
+- **修 CI：`cmd/cc-launcher` 的桶表 smoke 断言不再把「缓存占比」当成「词元总数」** —— 桶表加了 `CACHE_PCT` 列之后，原来那条「末列应是 humanize 数字形态」的断言从 `TOKENS` 列滑到了 `CACHE_PCT` 列上（百分比 → 断言红）
+  - **同一个坑在本次改动里出现两次**：加 `CACHE_PCT` 列时 `internal/stats/bucket_test.go` 已经踩过一次（改成按列名定位），`cmd/cc-launcher/smoke_test.go` 里同一处却漏了 —— 断言**还在跑，只是测的是另一列**，本地完全看不出来
+  - **修法**：按**列名**定位 `TOKENS` 与 `CACHE_PCT` 两列，不再依赖列的位置（谁挨着谁都不影响）
+  - **顺带补上 `CACHE_PCT` 列的形态断言**：`NN.N%`，总量为零时是 `-`（比例无定义）—— 这列之前**没有任何断言管着**
+  - **断言有效性用变异测试验过**：把这列输出成数字、把 `TOKENS` 输出成百分比、把这列从表头删掉，三种改法都会让测试变红（不是"跑着就算数"）
+- **本地验证口径与 CI 对齐**：`cmd/cc-launcher/smoke_test.go` 带 `//go:build smoke`，CI 跑 `go test -tags smoke ./...`，而本地习惯性的 `go test ./...` **静默跳过这一支**（连 "no tests to run" 都不报）—— 这次 CI 失败正是因为 smoke 那一支在本地从未跑过
+
 ## [0.29.0] - 2026-12-08 — usage-cache-ratio + provider-usage-summary
 
 ### Features

@@ -991,36 +991,67 @@ func TestStatsTimeBuckets(t *testing.T) {
 			t.Errorf("expected >=4 table lines (header+data+TOTAL), got %d:\n%s", tableLines, out)
 		}
 
-		// 末列应是 humanize 形态:匹配正则 ^[0-9]+(\.[0-9]+)?[KMB]?$ 或 ^0$
+		// TOKENS 列应是 humanize 形态:匹配正则 ^[0-9]+(\.[0-9]+)?[KMB]?$ 或 ^0$
 		// (覆盖 spec scenario:零值桶 = literal "0",非零值 humanize)
+		//
+		// **按列名定位,而不是"末列"**:桶表加了 CACHE_PCT 列之后,"末列"从
+		// TOKENS 变成了 CACHE_PCT —— 按位置取列的断言在加列时**静默地测错了
+		// 东西**(断言还在跑,只是测的是另一列)。这与 internal/stats 里
+		// bucket_test.go 的同一个坑是同一回事。两列都按列名定位,不假设谁挨着谁。
+		tokensIdx, pctIdx := -1, -1
+		for _, line := range lines {
+			if strings.HasPrefix(strings.TrimSpace(line), "BUCKET") {
+				for i, f := range strings.Fields(line) {
+					switch f {
+					case "TOKENS":
+						tokensIdx = i
+					case "CACHE_PCT":
+						pctIdx = i
+					}
+				}
+				break
+			}
+		}
+		if tokensIdx < 0 {
+			t.Fatalf("表头里没有 TOKENS 列:\n%s", out)
+		}
+		if pctIdx < 0 {
+			t.Fatalf("表头里没有 CACHE_PCT 列:\n%s", out)
+		}
 		for _, line := range lines {
 			trim := strings.TrimSpace(line)
 			if trim == "" || strings.HasPrefix(trim, "BUCKET") || strings.HasPrefix(trim, "(*") {
 				continue
 			}
 			fields := strings.Fields(line)
-			if len(fields) < 7 {
+			if len(fields) <= pctIdx {
 				continue
 			}
-			last := fields[len(fields)-1]
-			if last != "0" {
+			// CACHE_PCT 列:`NN.N%`;总量为零时是 `-`(比例无定义)。
+			if pct := fields[pctIdx]; pct != "-" {
+				if !strings.HasSuffix(pct, "%") || strings.Count(pct, ".") != 1 {
+					t.Errorf("CACHE_PCT 列应为百分比形态, got %q (line=%q)", pct, line)
+				}
+			}
+			tokens := fields[tokensIdx]
+			if tokens != "0" {
 				// humanize 后的形态:数字 + 可选 .xx + K/M/B
 				matched := false
 				for _, suffix := range []string{"", "K", "M", "B"} {
 					if suffix == "" {
-						if last != "" && !strings.ContainsAny(last, "KMB.") {
+						if tokens != "" && !strings.ContainsAny(tokens, "KMB.") {
 							// 纯整数(可选小数)
-							dotCount := strings.Count(last, ".")
+							dotCount := strings.Count(tokens, ".")
 							if dotCount <= 1 {
 								matched = true
 							}
 						}
-					} else if strings.HasSuffix(last, suffix) {
+					} else if strings.HasSuffix(tokens, suffix) {
 						matched = true
 					}
 				}
 				if !matched {
-					t.Errorf("末列应为 humanize 数字形态, got %q (line=%q)", last, line)
+					t.Errorf("TOKENS 列应为 humanize 数字形态, got %q (line=%q)", tokens, line)
 				}
 			}
 		}
