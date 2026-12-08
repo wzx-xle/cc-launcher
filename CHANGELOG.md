@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.28.3] - 2026-12-08 — trend-segment-min-height
+
 ### Fix
 - **用量趋势图：段与段之间不再留缝；桶里有量的 token 类型现在一定会被画出来（至少 1px 高）**
   - **症状**：**每一根柱子的「输出」段都不见了**。实测本机真实遥测库（7 天窗口，轴上限 2.32 亿）：12-01 的输出段真高 0.34px、12-03 是 0.77px、12-07 是 0.82px —— **全部渲染成 0 高度**。数据没丢（悬停气泡里四个分项都在），但扫一眼趋势图会得出"那天没有输出 token"的结论，而实际上有 82 万
@@ -23,7 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - **全量 e2e 39/39 通过**（容器里跑，`bin/verify-console-e2e.sh`）—— 种子数据的形状变了（缓存读取终于被统计到），其他用例没因此红
 
 ### OpenSpec
-- **新增 `trend-segment-min-height` change**（`openspec/changes/trend-segment-min-height/`）：`web-usage-stats` spec 改写 "the dashboard page renders the usage overview" —— 补上"非零的 token 类型 MUST 被画成一段且至少 1px 高""各段 MUST 连续不留缝""柱高 MUST 仍与总词元成正比"三条规则 + 1 个场景
+- **归档 `trend-segment-min-height` change**（`openspec/changes/archive/2026-12-08-trend-segment-min-height/`）：`web-usage-stats` spec 改写 "the dashboard page renders the usage overview" —— 补上"非零的 token 类型 MUST 被画成一段且至少 1px 高""各段 MUST 连续不留缝""柱高 MUST 仍与总词元成正比"三条规则 + 1 个场景。归档后核对：场景数 13 → 14，**旧场景一条没丢**（MODIFIED 是整条替换，逐条比对过）
 
 ## [0.28.2] - 2026-12-07 — share-unknown-zero-row + gofmt-comment-quotes
 
