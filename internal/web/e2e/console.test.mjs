@@ -1683,6 +1683,20 @@ test('提供商视图：用量表三行六列，数字与 API 一致，换 provi
   assert.notEqual(todayTotal2, todayTotal,
     '切换 provider 后用量数字必须跟着变（不是上一个 provider 的）');
 
+  /* 两块卡**等宽等高**（各占一半）—— 这是 CSS 改动，Go 单测验不到。 */
+  const boxes = await page.evaluate(() => {
+    const q = document.querySelector('.quota-card').getBoundingClientRect();
+    const u = document.querySelector('.usage-card').getBoundingClientRect();
+    return {
+      qw: Math.round(q.width), qh: Math.round(q.height),
+      uw: Math.round(u.width), uh: Math.round(u.height),
+    };
+  });
+  assert.equal(boxes.qw, boxes.uw,
+    '额度卡与用量卡应等宽：' + boxes.qw + ' vs ' + boxes.uw);
+  assert.equal(boxes.qh, boxes.uh,
+    '额度卡与用量卡应等高：' + boxes.qh + ' vs ' + boxes.uh);
+
   assertNoErrors('提供商视图的用量表');
 });
 

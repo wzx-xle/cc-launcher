@@ -862,20 +862,32 @@ tbody tr:last-child td { border-bottom: 0; }
 
 /* 两块并排：额度（厂商侧还剩多少）+ 用量（本机已经用掉多少）。
  *
- * **align-items: flex-start 而非 stretch**：额度块的 dimension 条数不定
- * （0~N 行），用量表固定三行 —— 拉伸会把短的那个撑出空白。
+ * **平均分宽度**：两块各占一半。之前是各按内容宽（flex: 0 1 auto），两块
+ * 挤在左边 —— 容器有 1200px 而两块加起来只有 600px，右侧空一大片，
+ * 看着像"没做完"。
+ *
+ * **等高**（align-items: stretch，默认值）：两块的内容行数天然不同
+ * （额度块 N 行 dimension，用量块固定三行），不拉伸的话底下参差不齐。
+ * 拉高之后内容仍从卡的顶部开始，矮的那块底部留白 —— 这是"两张一样高的
+ * 卡片"该有的样子。
  *
  * **不加窄屏堆叠**：控制台外壳在窄屏本来就打不开（sidebar 固定 348px、
  * 没有折叠规则），加堆叠断点是给一个用不上的场景做设计。
  */
 .provider-cards {
   display: flex;
-  align-items: flex-start;
+  align-items: stretch;
   gap: 14px;
   margin-bottom: 14px;
 }
 /* 额度卡的下边距交给 .provider-cards（否则它与用量卡之间会多出一截） */
 .provider-cards .quota-card { margin-bottom: 0; }
+/* **各占一半**；min-width: 0 让长内容能收缩（否则 flex item 不肯小于内容宽） */
+.provider-cards .quota-card,
+.provider-cards .usage-card {
+  flex: 1 1 0;
+  min-width: 0;
+}
 
 /* 用量卡复用额度卡的表面样式 —— 不另起一套 */
 .usage-card {
@@ -885,13 +897,12 @@ tbody tr:last-child td { border-bottom: 0; }
   padding: 12px 14px;
 }
 
-/* 表格按内容宽，不被卡片拉伸 —— table 的默认 width:100% 会把余量摊给
- * 各列，数字列在宽卡片里就散开了。
+/* 表格铺满卡片 —— 卡片是"满"的，里面的表格也该是"满"的。
  *
  * **表格本身零新增规则**：仓库既有的 table 规则本身就是无外框（th/td
  * 只有 border-bottom，没有 table 外框、没有竖线）。
  */
-.usage-card table { width: auto; }
+.usage-card table { width: 100%; }
 /* 标题行：额度卡、用量卡与编辑区共用一套（flex + spacer 把按钮推到最右）。
  *
  * 合并成一条规则而不是各写一份 —— "两处观感统一"要靠**同一条规则**保证，

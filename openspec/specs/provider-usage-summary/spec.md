@@ -87,7 +87,7 @@ When the console shows the provider that is selected, it MUST show that provider
 
 The two blocks MUST be laid out side by side, and the console MUST NOT promise that the two blocks stack on a narrow viewport: the console is a wide-screen surface, and the block that shows the quota needs the room its dimensions take.
 
-The two blocks MUST NOT be stretched to a common height, because the number of quota dimensions a provider has and the number of windows of the usage summary differ.
+The two blocks MUST share the available width evenly and MUST be stretched to a common height, so that they read as a pair rather than as two separate cards of different sizes left-aligned in the column.
 
 The usage summary MUST be shown as a table that carries one row per reported window and one column per measure, and the columns MUST be the total tokens, the input tokens, the output tokens, the cache read tokens, the cache creation tokens and the cache share, in that order.
 
@@ -107,9 +107,9 @@ A response that arrives after the user selected another provider MUST NOT be ren
 - **WHEN** the console shows the selected provider
 - **THEN** the block that shows the quota and the block that shows the usage summary are laid out side by side
 
-#### Scenario: the blocks keep their own heights
-- **WHEN** the quota block shows a different number of dimensions than the number of windows of the usage summary
-- **THEN** each block keeps its own height instead of being stretched to the height of the taller one
+#### Scenario: the two blocks share the width and the height
+- **WHEN** the console shows the quota block and the usage summary block side by side
+- **THEN** the two blocks have the same width and the same height, whatever number of dimensions the quota block carries
 
 #### Scenario: the summary is a table of windows and measures
 - **WHEN** the usage summary block is rendered
