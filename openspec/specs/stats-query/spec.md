@@ -12,13 +12,39 @@ Default window is the last 7 days. The table MUST include a `PROJECT` column der
 
 The window MUST be derived, not settable by an explicit start-date flag: without `--day` the window starts 7 days before the query time, and with `--day N` it starts at the local midnight of the oldest bucket day. There MUST NOT be a `--since` flag.
 
+The table MUST include a `CACHE_PCT` column that reports, for each row, the share of that row's total tokens that the cache read tokens and the cache creation tokens account for, where the row's total tokens are the sum of its input, output, cache read and cache creation tokens. The value MUST be a percentage with one decimal place. A row whose total tokens are zero MUST report `-` in that column, because a share of nothing is undefined rather than zero.
+
+The `CACHE_PCT` column MUST be the last column of the table, and the columns that precede it MUST keep their existing order.
+
+The JSON output MUST carry a `cache_ratio` field on every entry of the `sessions` array, on the `totals` object and on every entry of the `bucket_rows` array: the share of that entry's total tokens that its cache read tokens and its cache creation tokens account for, where the total tokens are the sum of the input, output, cache read and cache creation tokens of that entry. The value MUST be a number between zero and one, and MUST be null when the total tokens of that entry are zero, because a share of nothing is undefined rather than zero.
+
 The table MUST NOT include a cost column. The cost carried by the underlying metrics is derived from official model pricing, which does not apply to the third-party models this tool is used with, so such a figure would be wrong rather than approximate.
 
 `--project <value>` MUST restrict the result to sessions whose **project name** — the last path segment of `session.cwd`, the same value the `PROJECT` column shows — equals the given value. A value that itself contains path separators MUST be reduced to its last segment before matching. The filter MUST be exact: it MUST NOT also select sessions whose working directory merely contains the value.
 
 #### Scenario: stats table is readable
 - **WHEN** user runs `ccl stats` after one Claude Code session
-- **THEN** stdout contains a table with columns: `STARTED`, `PROJECT`, `PROVIDER`, `MODEL`, `IN`, `OUT`, `CACHE_CRE`, `CACHE_READ`, with at least one row for that session
+- **THEN** stdout contains a table with columns: `STARTED`, `PROJECT`, `PROVIDER`, `MODEL`, `IN`, `OUT`, `CACHE_CRE`, `CACHE_READ`, `CACHE_PCT`, with at least one row for that session
+
+#### Scenario: the cache share column reports the share of the row
+- **WHEN** user runs `ccl stats` and a row carries 989,239 input tokens, 56,044 output tokens, 36,383,340 cache read tokens and no cache creation tokens
+- **THEN** that row's `CACHE_PCT` column reports `97.2%`, the share of the row's total tokens that the cache tokens account for
+
+#### Scenario: the cache share column follows the row
+- **WHEN** user runs `ccl stats` and the rows carry different cache shares
+- **THEN** each row's `CACHE_PCT` column reports the share of that row's own tokens, and not the share of the table's total
+
+#### Scenario: a row without tokens reports a placeholder
+- **WHEN** user runs `ccl stats` and a row's token columns are all zero
+- **THEN** that row's `CACHE_PCT` column reports `-`, and does not report `0%`
+
+#### Scenario: the JSON output carries the cache share
+- **WHEN** user runs `ccl stats --json`
+- **THEN** every entry of the `sessions` array, the `totals` object and every entry of the `bucket_rows` array carries a `cache_ratio` field holding the share of that entry's own tokens that its cache tokens account for
+
+#### Scenario: an entry without tokens reports a null cache share
+- **WHEN** user runs `ccl stats --json` and an entry carries no tokens at all
+- **THEN** its `cache_ratio` is null rather than zero, and the field is present rather than absent
 
 #### Scenario: the window is derived rather than settable by a start date
 - **WHEN** user runs `ccl stats` without `--day`

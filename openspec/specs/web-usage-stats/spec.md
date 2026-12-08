@@ -106,6 +106,10 @@ A share breakdown MUST NOT carry an entry named `未知` when that entry's token
 
 The placeholder MUST still be reported when its token total is greater than zero, because unattributed usage is itself a fact the reader needs. An entry whose name is a real dimension value MUST still be reported even when its token total is zero, because it states that the dimension was present in the window without consuming tokens.
 
+The `totals` object, every entry of the `sessions` array and every entry of the `buckets` array MUST carry a `cache_ratio` field: the share of that entry's total tokens that its cache read tokens and its cache creation tokens account for, where the total tokens are the sum of the input, output, cache read and cache creation tokens of that entry. The value MUST be a number between zero and one, and MUST be null when the total tokens of that entry are zero, because a share of nothing is undefined rather than zero.
+
+The share breakdowns MUST NOT carry a cache ratio. Those breakdowns report how much of the window each dimension value consumed, and a cache share of a dimension value is not what they report.
+
 Every filter MUST apply to the `buckets` array as well as to `sessions` and `totals`, because the buckets are rendered as the trend chart beside those rows, and a chart that does not follow the filter the rows follow is misleading. The filter applied to the buckets MUST be the same filter the session rows are subject to.
 
 The response MUST NOT contain any cost figure. The cost carried by the underlying metrics is derived from official model pricing, which does not apply to the third-party models this tool is used with, so such a figure would be wrong rather than approximate; the response therefore carries no cost field at all — neither in `totals`, nor in `sessions`, nor in `buckets`, nor in the share breakdowns.
@@ -119,6 +123,22 @@ The endpoint MUST open the database read-only and MUST NOT block the daemon's wr
 #### Scenario: the response carries no cost figure
 - **WHEN** a client requests `GET /api/stats`
 - **THEN** no field of the response carries a cost amount or a cost share
+
+#### Scenario: the response carries the cache share of the totals
+- **WHEN** a client requests `GET /api/stats` and the window's totals are 989,239 input tokens, 56,044 output tokens, 36,383,340 cache read tokens and no cache creation tokens
+- **THEN** the `totals` object carries a `cache_ratio` of approximately `0.972`
+
+#### Scenario: the response carries the cache share of every row and every bucket
+- **WHEN** a client requests `GET /api/stats`
+- **THEN** every entry of the `sessions` array and every entry of the `buckets` array carries a `cache_ratio` computed from that entry's own token counts
+
+#### Scenario: an entry without tokens reports a null cache share
+- **WHEN** a client requests `GET /api/stats` and an entry carries no tokens at all
+- **THEN** its `cache_ratio` is null rather than zero, and the field is present rather than absent
+
+#### Scenario: the share breakdowns carry no cache share
+- **WHEN** a client requests `GET /api/stats`
+- **THEN** no entry of the `projects`, `providers` or `models` arrays carries a cache ratio
 
 #### Scenario: the default window is seven days
 - **WHEN** a client requests `GET /api/stats` with no parameters
@@ -229,27 +249,35 @@ The endpoint MUST open the database read-only and MUST NOT block the daemon's wr
 ### Requirement: the dashboard page renders the usage overview
 `GET /ui` MUST serve a self-contained HTML page that renders, from the JSON endpoint:
 
-- **KPI cards** — total input tokens, output tokens, cache-creation tokens, cache-read tokens, and session count for the selected window.
+- **KPI cards** — total input tokens, output tokens, cache-creation tokens, cache-read tokens, the cache share of the window, and session count for the selected window.
 - **A trend chart** — token consumption over the window's time buckets, split by token type, drawn as stacked bars against a **single** value axis scaled to the largest bucket's total token count. The chart MUST NOT carry a second axis for another measure.
 - **Share breakdowns** — the token share per project, per provider and per model.
-- **A session table** — one row per session with its start time, project, provider, model, and the same token columns the terminal table shows.
+- **A session table** — one row per session with its start time, project, provider, model, the same token columns the terminal table shows, and the cache share of that session.
 
 These elements MUST be rendered in the usage view of the console, which is one of the console's three views; the console's structure is specified by `web-config-console`.
 
 The page's assets MUST be embedded in the binary (no network fetch of scripts or stylesheets from the internet). The charts MUST be drawn as inline SVG, with no charting library. The page MUST remain readable on a narrow viewport, with the data tables scrolling horizontally inside their own container rather than widening the page.
 
-The trend chart MUST show, on hover over a bar, the **complete breakdown of that time bucket** — the input, output, cache-creation and cache-read token counts, the bucket's total token count and its session count — in a single readout. Hovering MUST NOT require the pointer to land on one particular segment of a bar, and MUST NOT require the pointer to land on the bar itself rather than on the column the bar stands in.
+The page's content area MUST be allowed to use the full width the viewport offers, up to a maximum width of 1400 pixels, so that the spare width of a wide screen is not left unused while the tables inside it are made narrower by the columns they carry.
+
+The trend chart MUST show, on hover over a bar, the **complete breakdown of that time bucket** — the input, output, cache-creation and cache-read token counts, the bucket's total token count, the bucket's cache share and its session count — in a single readout. Hovering MUST NOT require the pointer to land on one particular segment of a bar, and MUST NOT require the pointer to land on the bar itself rather than on the column the bar stands in.
 Every token type whose value in a bucket is greater than zero MUST be drawn as a segment of that bar, and such a segment MUST be at least one pixel tall. The segments of a bar MUST be drawn contiguously, with no gap between them. A segment whose proportional height is smaller than one pixel would otherwise be too thin to see against the segment below it, and the reader would then conclude that the bucket carries no such token type at all. The total height of a bar MUST remain proportional to the bucket's total token count.
 
-The readout MUST lead with the bucket's **total token count**, before the per-type breakdown, because that total is the number the bucket is read for. The readout MUST omit any row whose value is zero, so that a bucket with no cache-creation tokens shows no cache-creation row. A bucket whose every value is zero MUST be reported as such rather than as an empty readout. The readout MUST lay its values out in a column whose values are right-aligned with one another, and whose labels are left-aligned with one another, so that the numbers of consecutive rows line up.
+The readout MUST lead with the bucket's **total token count**, before the per-type breakdown, because that total is the number the bucket is read for. The readout MUST report the bucket's **cache share** immediately after that total, so that the reader learns how much of the bucket is cache before reading the per-type breakdown. The readout MUST omit any row whose value is zero among the per-type breakdown rows, so that a bucket with no cache-creation tokens shows no cache-creation row. A bucket whose every value is zero MUST be reported as such rather than as an empty readout. The readout MUST lay its values out in a column whose values are right-aligned with one another, and whose labels are left-aligned with one another, so that the numbers of consecutive rows line up.
 
 The page MUST NOT display any cost figure. The cost carried by the underlying metrics is derived from official model pricing, which does not apply to the third-party models this tool is used with, so such a figure would be wrong rather than approximate; the page therefore shows no cost anywhere — not as a card, not as a chart series, not as a table column, and not in a hover readout.
+
+The share breakdowns MUST NOT show a cache share. Those breakdowns report how much of the window each dimension value consumed, and a cache share of a dimension value is not what they report.
 
 The page MUST render a legible empty state when the selected window contains no usage.
 
 #### Scenario: the page renders the KPI cards
 - **WHEN** a client loads the dashboard and the window contains usage
-- **THEN** the page shows the total token counts and the session count for that window
+- **THEN** the page shows the total token counts, the cache share of the window and the session count for that window
+
+#### Scenario: the cache share card sits with the other cache cards
+- **WHEN** a client loads the dashboard
+- **THEN** the cache share card is rendered after the cache read card, among the cards of that row
 
 #### Scenario: the page renders the trend chart
 - **WHEN** a client loads the dashboard with the default 7-day window
@@ -257,7 +285,7 @@ The page MUST render a legible empty state when the selected window contains no 
 
 #### Scenario: hovering a bar shows the whole bucket
 - **WHEN** the user hovers a bar of the trend chart
-- **THEN** a single readout shows that bucket's input, output, cache-creation and cache-read token counts, its total token count and its session count
+- **THEN** a single readout shows that bucket's input, output, cache-creation and cache-read token counts, its total token count, its cache share and its session count
 
 #### Scenario: the readout does not depend on which segment is hovered
 - **WHEN** the user hovers a bar at a height where only the cache-read segment is painted
@@ -266,6 +294,10 @@ The page MUST render a legible empty state when the selected window contains no 
 #### Scenario: the readout leads with the bucket's total token count
 - **WHEN** the user hovers a bar of the trend chart
 - **THEN** the first value row of the readout carries the bucket's total token count, ahead of the per-type breakdown
+
+#### Scenario: the readout reports the cache share right after the total
+- **WHEN** the user hovers a bar of the trend chart
+- **THEN** the value row that follows the total token count carries the bucket's cache share, and the per-type breakdown rows follow it
 
 #### Scenario: the readout omits zero-valued rows
 - **WHEN** the user hovers a bucket whose cache-creation token count is zero
@@ -277,11 +309,15 @@ The page MUST render a legible empty state when the selected window contains no 
 
 #### Scenario: the page renders the session table
 - **WHEN** a client loads the dashboard and sessions exist in the window
-- **THEN** the page shows a table whose columns are the session start time, project, provider, model, and the four token counts
+- **THEN** the page shows a table whose columns are the session start time, project, provider, model, the four token counts and the cache share of the session
 
 #### Scenario: the page renders the provider share
 - **WHEN** a client loads the dashboard and sessions in the window ran on two distinct providers
 - **THEN** the page shows a per-provider token share breakdown alongside the per-project and per-model ones
+
+#### Scenario: the share breakdowns show no cache share
+- **WHEN** a client loads the dashboard
+- **THEN** none of the three share breakdowns reports a cache share
 
 #### Scenario: the page shows no cost figure
 - **WHEN** a client loads the dashboard
@@ -298,6 +334,14 @@ The page MUST render a legible empty state when the selected window contains no 
 #### Scenario: the page does not scroll horizontally on a narrow viewport
 - **WHEN** the dashboard is viewed at a narrow viewport width
 - **THEN** the page body does not scroll horizontally; wide tables scroll inside their own container
+
+#### Scenario: the content uses the width a wide screen offers
+- **WHEN** a client loads the dashboard on a viewport of 1920 pixels
+- **THEN** the content area measures 1400 pixels wide, and the data tables inside it span that content area rather than being narrower
+
+#### Scenario: the content follows a narrow viewport
+- **WHEN** a client loads the dashboard on a viewport narrower than 1400 pixels
+- **THEN** the content area is as wide as the viewport allows, and the page still does not scroll horizontally
 
 #### Scenario: a token type with a small value is still drawn
 - **WHEN** the user loads the dashboard and a bucket's cache-read count dwarfs its output count, so that the output segment's proportional height is smaller than one pixel

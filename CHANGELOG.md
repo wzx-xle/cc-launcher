@@ -54,6 +54,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ### OpenSpec
 - **新增 `usage-cache-ratio` change**（`openspec/changes/usage-cache-ratio/`）：改写 `stats-query` 的 "ccl stats prints a table of session usage"（加 `CACHE_PCT` 列 + JSON 的 `cache_ratio`）、改写 `web-usage-stats` 的 "the dashboard exposes a JSON stats endpoint"（响应加 `cache_ratio`）与 "the dashboard page renders the usage overview"（KPI 卡 / 悬停读数 / 会话明细表带缓存占比 + 内容区限宽 1400px）
 - **新增 `provider-usage-summary` change**（`openspec/changes/provider-usage-summary/`）：新增 capability `provider-usage-summary` —— 用量摘要端点（路径 / 零网络 / provider 名白名单）、三段窗口的口径（自然周、服务端时区、总量四类之和）、控制台里用量表与额度卡并排（无外框表格、六列三行、占位符、不加说明行）
+- **归档 `usage-cache-ratio` change**（`openspec/changes/archive/2026-12-08-usage-cache-ratio/`）：`stats-query` spec 改写 "ccl stats prints a table of session usage"（加 `CACHE_PCT` 列 + JSON 的 `cache_ratio`）、`web-usage-stats` spec 改写 2 条（"the dashboard exposes a JSON stats endpoint" —— 响应加 `cache_ratio`；"the dashboard page renders the usage overview" —— KPI 卡 / 悬停读数 / 会话明细表带缓存占比 + 内容区限宽 1400px）。归档后核对：场景数 **12 → 17 / 27 → 31 / 14 → 19**，**旧场景一条没丢**（MODIFIED 是整条替换，逐条比对过）
 
 ## [0.28.4] - 2026-12-08 — console-version-display
 
