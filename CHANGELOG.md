@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.29.2] - 2026-12-09 — web 用量查询提速：桶聚合去重 + 占比合并
+
 ### Refactor
 - **web 控制台的用量查询（`/api/stats`）从「6 次数据库查询」降到「3 次」** —— 30d / 90d 窗口的慢查询（Windows 上实测 2.3–2.5s）有三处结构性浪费，本次全部拆掉：
   - **最贵的桶聚合被跑了三遍** —— `internal/web/server.go` 依次跑 `main` / `byProject` / `byModel` 三次 `stats.QueryStats`，而 `stats.QueryStats` 在 `Since` 非零时**无条件附带桶聚合**，后两次的桶结果被直接丢弃（只用了 `.Sessions`）。现在占比查询显式声明 `SkipBuckets`，**一个请求只跑一次桶聚合**
@@ -37,7 +39,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### OpenSpec
 - `web-stats-query-latency`：web 控制台用量查询的耗时优化（桶聚合去重、占比合并、桶归集换掉逐行时区换算、分段耗时打点）
-
 ## [0.29.1] - 2026-12-09 — 测试断言按列名定位
 
 ### Fix
