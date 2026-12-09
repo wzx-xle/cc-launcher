@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.29.3] - 2026-12-09 — 用量趋势图小时轴全量刻度
+
 ### Features
 - **用量趋势图的小时轴改为逐小时全部标出**：今日 / 昨日窗口的 x 轴从「每 2 个标 1 个」（24 个小时只画出 13 个刻度）改成 **24 个刻度全标**，标签只写小时数（`00:00` → `00`）
   - **为什么**：看小时趋势时最常问的是「**某个钟点有没有用量**」—— 原来要在脑子里做插值（`00:00 / 02:00 / 04:00` 反推 `01:00` 落在哪一格），而 `:00` 那两字符在一行 24 个刻度里纯属噪音
@@ -17,7 +19,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### OpenSpec
 - `web-usage-trend-hour-axis`：用量趋势图的小时轴刻度规则（全量小时刻度 + 标签只写小时 + 窄屏抽稀）
-
 ## [0.29.2] - 2026-12-09 — web 用量查询提速：桶聚合去重 + 占比合并
 
 ### Refactor
