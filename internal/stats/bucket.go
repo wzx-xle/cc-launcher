@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -135,19 +136,24 @@ func queryBucketSummaryAt(dbPath string, kind string, sinceMs, untilMs int64, no
 	}
 	defer db.Close()
 
-	// 两条独立 SQL(D1);map merge 阶段保证 bucket key 一致
-	sessionsCount, err := queryBucketSessionsCount(db, kind, sinceMs, untilMs, filter)
-	if err != nil {
-		return nil, fmt.Errorf("桶 sessions count 失败: %w", err)
-	}
-	tokensSum, err := queryBucketTokensSum(db, kind, sinceMs, untilMs, filter)
-	if err != nil {
-		return nil, fmt.Errorf("桶 tokens sum 失败: %w", err)
-	}
-
 	// 骨架 + 填充(skeleton 已按时间升序)
 	todayStartMs := startOfDayMillis(now)
 	skeleton := bucketSkeleton(kind, now, todayStartMs, sinceMs, untilMs)
+
+	// 两条独立 SQL(D1);map merge 阶段保证 bucket key 一致。
+	//
+	// 两条查询共用**同一份归属区间表**（从骨架派生）—— 区间一致才不会
+	// 出现"词元进了 A 桶、会话数进了 B 桶"的错位。
+	ivals := bucketIntervalsFromSlots(skeleton)
+
+	sessionsCount, err := queryBucketSessionsCount(db, sinceMs, untilMs, filter, ivals)
+	if err != nil {
+		return nil, fmt.Errorf("桶 sessions count 失败: %w", err)
+	}
+	tokensSum, err := queryBucketTokensSum(db, sinceMs, untilMs, filter, ivals)
+	if err != nil {
+		return nil, fmt.Errorf("桶 tokens sum 失败: %w", err)
+	}
 
 	rows := make([]BucketRow, 0, len(skeleton))
 	for _, sk := range skeleton {
@@ -190,16 +196,68 @@ type tokensSum struct {
 }
 type tokensSumMap map[bucketKey]tokensSum
 
+// bucketCaseExpr 生成"按预计算区间归桶"的 CASE 表达式，并按出现顺序追加绑定参数。
+//
+// 返回形如：
+//
+//	CASE
+//	  WHEN <tsCol> >= ? AND <tsCol> < ? THEN ?
+//	  WHEN ...
+//	  ELSE NULL
+//	END
+//
+// **为什么是 CASE 而不是 range join**：实测（本机 31 个桶、12k 行窗口内 metric）
+//
+//	每桶一条 SQL（31 次查询）      240ms
+//	JOIN 常量表做 range join        116ms
+//	CASE 表达式                       71ms   ← 采用
+//	旧的 strftime(...,'localtime')    78ms
+//
+// range join 与每桶一条 SQL 都要让**每一行**跟**每个桶**比一遍（行数 × 桶数
+// 次比较），CASE 是同样量级的比较但没有 join 的开销。
+//
+// **为什么必须换掉 strftime(...,'localtime')**：'localtime' 的成本在**每行**
+// 上，而且**强平台相关** —— Linux 上本地时区换算便宜（78ms 里约 49ms 是它），
+// Windows 上同一台机器的同一份代码实测 454ms 里约 400ms 是它。换成预计算
+// 区间后，归桶不再逐行做时区换算，**两个平台的耗时口径一致**。
+//
+// **参数顺序**：CASE 表达式在 SELECT 里，文本上**先于** WHERE 的占位符 →
+// 绑定参数要放在 args 的最前面。
+func bucketCaseExpr(tsCol string, ivals []bucketInterval) (string, []any) {
+	var sb strings.Builder
+	sb.WriteString("CASE")
+	args := make([]any, 0, len(ivals)*3)
+	for _, iv := range ivals {
+		sb.WriteString(" WHEN ")
+		sb.WriteString(tsCol)
+		sb.WriteString(" >= ? AND ")
+		sb.WriteString(tsCol)
+		sb.WriteString(" < ? THEN ?")
+		args = append(args, iv.startMs, iv.endMs, iv.key)
+	}
+	sb.WriteString(" ELSE NULL END")
+	return sb.String(), args
+}
+
 // queryBucketSessionsCount 只走 sessions 表,按桶 key COUNT(*)。
 //
 // 决策：D1 拒绝"LEFT JOIN + COUNT(DISTINCT)",NULL 行会让计数失真。
 // sessions 一旦写入即持久,collector 重启丢 metric 行不影响 sessions 计数。
-func queryBucketSessionsCount(db *sql.DB, kind string, sinceMs, untilMs int64, filter Filter) (sessionsCountMap, error) {
-	bucketExpr := bucketStrftimeExpr(kind, "s.started_at")
+//
+// 桶归属用**预计算的区间**（CASE 表达式），不再逐行 strftime(..., 'localtime')
+// 做时区换算 —— 后者是桶查询的大头，且**强平台相关**（见 bucketCaseExpr）。
+func queryBucketSessionsCount(db *sql.DB, sinceMs, untilMs int64, filter Filter, ivals []bucketInterval) (sessionsCountMap, error) {
+	if len(ivals) == 0 {
+		return sessionsCountMap{}, nil
+	}
+	caseExpr, args := bucketCaseExpr("s.started_at", ivals)
 	// **筛选条件与明细路径共用 filterClause**：桶与明细的过滤语义必须一致，
 	// 否则"表格筛了、趋势图没筛"（桶原本只按时间过滤就是这个毛病）。
-	args := []any{sinceMs}
-	where := "WHERE s.started_at >= ?" + filterClause(filter, &args)
+	//
+	// 参数顺序 = SQL 文本里的占位符顺序：CASE（SELECT 里）→ since → filter → until。
+	where := "WHERE s.started_at >= ?"
+	args = append(args, sinceMs)
+	where += filterClause(filter, &args)
 	// untilMs == 0 = 无上界（CLI 路径 SQL 一个字不变）；非 0 才拼上界条件。
 	if untilMs != 0 {
 		where += " AND s.started_at < ?"
@@ -210,7 +268,8 @@ SELECT %s AS bucket, COUNT(*) AS sessions
 FROM sessions s
 %s
 GROUP BY bucket
-`, bucketExpr, where)
+HAVING bucket IS NOT NULL
+`, caseExpr, where)
 
 	rows, err := db.Query(sqlStr, args...)
 	if err != nil {
@@ -230,23 +289,30 @@ GROUP BY bucket
 	return out, rows.Err()
 }
 
-// queryBucketTokensSum 走 sessions LEFT JOIN metrics,按桶 key SUM 6 字段。
+// queryBucketTokensSum 走 sessions JOIN metrics,按桶 key SUM 4 字段。
 //
 // 决策（design Decision 4 + 5）：归桶键与窗口过滤**统一**用 m.captured_at
 // （按消费时刻归集），hourly / daily 语义一致：
 //   - 跨天 session 的 token 按实际消费日分布到各天，不再全堆在 session 起始那天
 //   - 窗口过滤 m.captured_at >= ?：窗口外没有活动的 session 不参与
-//     （LEFT JOIN 退化为 INNER JOIN 语义）
 //
 // 注意与 queryBucketSessionsCount 的区别：sessions 计数仍按 s.started_at 归桶
 // （"该时段开始了多少个 session"），与词元桶（"该时段消耗了多少词元"）
 // 是两个独立的量，各自语义正确，不可混为一谈。
-func queryBucketTokensSum(db *sql.DB, kind string, sinceMs, untilMs int64, filter Filter) (tokensSumMap, error) {
-	const tsCol = "m.captured_at"
-	bucketExpr := bucketStrftimeExpr(kind, tsCol)
+//
+// 桶归属用**预计算的区间**（CASE 表达式），不再逐行 strftime(..., 'localtime')
+// 做时区换算 —— 后者是桶查询的大头，且**强平台相关**（见 bucketCaseExpr）。
+func queryBucketTokensSum(db *sql.DB, sinceMs, untilMs int64, filter Filter, ivals []bucketInterval) (tokensSumMap, error) {
+	if len(ivals) == 0 {
+		return tokensSumMap{}, nil
+	}
+	caseExpr, args := bucketCaseExpr("m.captured_at", ivals)
 	// **筛选条件与明细路径共用 filterClause**（见 queryBucketSessionsCount 的注释）。
-	args := []any{sinceMs}
-	where := "WHERE m.captured_at >= ?" + filterClause(filter, &args)
+	//
+	// 参数顺序 = SQL 文本里的占位符顺序：CASE（SELECT 里）→ since → filter → until。
+	where := "WHERE m.captured_at >= ?"
+	args = append(args, sinceMs)
+	where += filterClause(filter, &args)
 	// untilMs == 0 = 无上界（CLI 路径 SQL 一个字不变）；非 0 才拼上界条件。
 	if untilMs != 0 {
 		where += " AND m.captured_at < ?"
@@ -259,10 +325,11 @@ SELECT %s AS bucket,
     CAST(COALESCE(SUM(CASE WHEN m.name = 'claude_code.token.usage' AND JSON_EXTRACT(m.labels, '$.type') = 'cacheCreation' THEN m.value END), 0) AS INTEGER) AS cre_tok,
     CAST(COALESCE(SUM(CASE WHEN m.name = 'claude_code.token.usage' AND JSON_EXTRACT(m.labels, '$.type') = 'cacheRead'     THEN m.value END), 0) AS INTEGER) AS read_tok
 FROM sessions s
-LEFT JOIN metrics m ON m.session_id = s.id
+JOIN metrics m ON m.session_id = s.id
 %s
 GROUP BY bucket
-`, bucketExpr, where)
+HAVING bucket IS NOT NULL
+`, caseExpr, where)
 
 	rows, err := db.Query(sqlStr, args...)
 	if err != nil {
@@ -288,6 +355,11 @@ GROUP BY bucket
 //   - "day"  → "strftime('%Y-%m-%d', tsCol/1000, 'unixepoch', 'localtime')"
 //
 // 复用 'localtime' modifier 保证与 TodayStartMillis 本地时区语义一致。
+//
+// **只用于测试**：生产路径不再用它 —— 逐行的 'localtime' 时区换算是桶查询的
+// 大头（实测 454ms 里约 400ms 是它），现在改用预计算的归属区间做 range join。
+// 它保留下来当**参考实现**：parity 测试拿它跟新的区间表逐桶对比，确保
+// "换成区间"没有改变任何一个 metric 的归属。
 func bucketStrftimeExpr(kind, tsCol string) string {
 	switch kind {
 	case "hour":
@@ -304,6 +376,98 @@ type bucketSlot struct {
 	iso       string    // JSON bucket_iso
 	unixMs    int64     // JSON bucket_unix_ms
 	isCurrent bool
+	// startMs / endMs 是该桶的**归属区间**（UTC 毫秒，半开区间 `[startMs, endMs)`），
+	// 供 range join 用：桶里的 metric 就是 captured_at 落在该区间内的那些。
+	//
+	// 区间边界按"真实存在的本地日历边界"算 —— 不是 unixMs + 3600000
+	// （夏令时日会差 1 小时），也**不是** unixMs 本身（重复小时时 unixMs 是
+	// 较晚的那一个，而真实起点是较早的那个）。
+	//
+	// **不存在的本地小时**（前拨日被跳过的那一个）：区间为空
+	// （endMs == startMs），该桶不接收任何行 —— 与旧的逐行 localtime 换算
+	// 一致（本地时间轴上那一刻根本不存在，没有任何 metric 能落到它身上）。
+	startMs int64
+	endMs   int64
+}
+
+// localHourStart 返回"本地日历小时 (y,m,d,h) 的真实起点"（UTC 毫秒）与该小时是否存在。
+//
+// **不能用 time.Date 直接拿**：Go 对**不存在**的本地时刻（前拨日被跳过的那一小时）
+// 会归一化成相邻时刻，对**重复**的本地时刻（回拨日出现两次的那一小时）只给其中一个。
+// 直接用会让桶的边界与旧的逐行 localtime 换算产生偏差（前拨日的 02:00 桶会
+// 抢走 01:00 那一小时的行）。
+//
+// 本函数的判定规则：
+//   - time.Date 归一化后**日历字段全变了** → 该本地小时不存在（时区跳过它）
+//   - 往前一小时看，若那一小时在本地也是同一个钟点 → 此刻是**重复**时刻里
+//     较晚的那个 → 真实起点是前一小时（较早的那个）
+//
+// 回拨日（本地 01:00 出现两次）：真实起点 = 较早的那个 01:00 → 该桶的区间
+// 覆盖两个小时，与旧实现（两个 01:00 都映射到同一个 "01:00" 桶）一致。
+//
+// 前拨日（本地 02:00 不存在）：返回 exists=false → 该桶区间为空。
+func localHourStart(y, m, d, h int, loc *time.Location) (int64, bool) {
+	t := time.Date(y, time.Month(m), d, h, 0, 0, 0, loc)
+	if t.Hour() != h || t.Day() != d || t.Year() != y || t.Month() != time.Month(m) {
+		return 0, false // 本地时间轴上不存在这一小时
+	}
+	// 重复时刻：往前一小时看，若本地钟点仍是 h，说明此刻是较晚的那个
+	if prev := t.Add(-time.Hour); prev.In(loc).Hour() == h {
+		t = prev
+	}
+	return t.UnixMilli(), true
+}
+
+// nextExistingHourStart 返回 (y,m,d,h) 之后**第一个真实存在**的本地小时的起点。
+//
+// 用于给桶算区间上界：前拨日里 h+1 不存在，区间要一直跨到 h+2（跳过空桶）。
+// 找不到（理论上 24 小时内必有存在的小时）时返回 0。
+func nextExistingHourStart(y, m, d, h int, loc *time.Location) int64 {
+	for i := 1; i <= 24; i++ {
+		hh := h + i
+		yy, mm, dd := y, m, d
+		for hh >= 24 {
+			hh -= 24
+			ny, nm, nd := time.Date(yy, time.Month(mm), dd, 0, 0, 0, 0, loc).AddDate(0, 0, 1).Date()
+			yy, mm, dd = ny, int(nm), nd
+		}
+		if ms, ok := localHourStart(yy, mm, dd, hh, loc); ok {
+			return ms
+		}
+	}
+	return 0
+}
+
+// localDayStart 返回本地日历日 (y,m,d) 的起点（UTC 毫秒）。
+//
+// 日界总是存在的（没有哪个时区会跳过一整天），但**长度不一定是 24 小时**
+// —— 夏令时切换日是 23 或 25 小时。用 AddDate 推进日界（而不是加 24h），
+// 区间长度自然正确。
+func localDayStart(y, m, d int, loc *time.Location) int64 {
+	return time.Date(y, time.Month(m), d, 0, 0, 0, 0, loc).UnixMilli()
+}
+
+// bucketIntervalsFromSlots 把桶骨架转成"归属区间表"。
+//
+// 每项是一个桶的 (key, [startMs, endMs))。这张表随后作为 SQL 常量表传进去做
+// range join —— 替掉旧的逐行 strftime(...,'localtime') 时区换算（那一步占了
+// 桶查询的大头：实测 454ms 里有约 400ms 是它）。
+//
+// **key 必须与桶骨架的 key 逐字一致**（"2026-09-24" / "17:00"）—— 归集结果
+// 按 key 与骨架合并。
+func bucketIntervalsFromSlots(slots []bucketSlot) []bucketInterval {
+	out := make([]bucketInterval, 0, len(slots))
+	for _, s := range slots {
+		out = append(out, bucketInterval{key: s.key, startMs: s.startMs, endMs: s.endMs})
+	}
+	return out
+}
+
+// bucketInterval 是一个桶的归属区间：半开区间 `[startMs, endMs)`。
+type bucketInterval struct {
+	key     bucketKey // 桶 key（与骨架一致）
+	startMs int64     // 含
+	endMs   int64     // 不含
 }
 
 // bucketSkeleton 生成桶骨架（按时间升序）。
@@ -338,6 +502,8 @@ func bucketSkeleton(kind string, now time.Time, todayStartMs int64, sinceMs int6
 				iso:       hourStart.Format("2006-01-02T15:04"), // "YYYY-MM-DDTHH:00" 严格匹配 spec 措辞
 				unixMs:    hourStart.UnixMilli(),
 				isCurrent: h == currentHour,
+				startMs:   hourIntervalStart(now, h),
+				endMs:     hourIntervalEnd(now, h),
 			})
 		}
 		return out
@@ -358,11 +524,40 @@ func bucketSkeleton(kind string, now time.Time, todayStartMs int64, sinceMs int6
 				iso:       dayStart.Format("2006-01-02"),
 				unixMs:    dayStart.UnixMilli(),
 				isCurrent: false,
+				// 归属区间：该本地日的 [00:00, 次日 00:00) —— 用 AddDate 推进，
+				// 夏令时切换日自然是 23 / 25 小时（不是固定 24h）。
+				startMs: dayStart.UnixMilli(),
+				endMs:   dayStart.AddDate(0, 0, 1).UnixMilli(),
 			})
 		}
 		return out
 	}
 	return nil
+}
+
+// hourIntervalStart 返回 now 当天第 h 个本地小时的归属区间起点（UTC 毫秒）。
+//
+// 该本地小时不存在（时区前拨跳过）时返回 0 —— 调用方据此把区间置空。
+func hourIntervalStart(now time.Time, h int) int64 {
+	ms, ok := localHourStart(now.Year(), int(now.Month()), now.Day(), h, now.Location())
+	if !ok {
+		return 0
+	}
+	return ms
+}
+
+// hourIntervalEnd 返回 now 当天第 h 个本地小时的归属区间上界（UTC 毫秒，不含）。
+//
+// 上界 = 下一个**存在**的本地小时的起点（前拨日跳过不存在的那一小时，
+// 区间直接跨到再下一个小时）—— 与旧的逐行 localtime 换算一致。
+//
+// 该本地小时本身不存在（时区前拨跳过）时返回 0 —— 与 hourIntervalStart 配套，
+// 让该桶的区间为空（`[0, 0)`），不接收任何行。
+func hourIntervalEnd(now time.Time, h int) int64 {
+	if _, ok := localHourStart(now.Year(), int(now.Month()), now.Day(), h, now.Location()); !ok {
+		return 0
+	}
+	return nextExistingHourStart(now.Year(), int(now.Month()), now.Day(), h, now.Location())
 }
 
 // bucketSkeletonRange 按**半开区间** `[sinceMs, untilMs)` 生成桶骨架（按时间升序）。
@@ -422,6 +617,10 @@ func bucketSkeletonRange(kind string, now time.Time, sinceMs, untilMs int64) []b
 				// bucket_unix_ms 会与前一桶相同；key / label / iso 才是权威的。
 				unixMs:    slot.UnixMilli(),
 				isCurrent: isCurrent,
+				// 归属区间：起点 = 该本地小时的**真实**起点（重复小时取较早的那个；
+				// 不存在则为空区间），上界 = 下一个**存在**的本地小时的起点。
+				startMs: hourIntervalStart(time.Date(y, m, d, 0, 0, 0, 0, loc), h),
+				endMs:   hourIntervalEnd(time.Date(y, m, d, 0, 0, 0, 0, loc), h),
 			})
 			if y == lastY && m == lastM && d == lastD && h == lastH {
 				break
@@ -452,6 +651,10 @@ func bucketSkeletonRange(kind string, now time.Time, sinceMs, untilMs int64) []b
 				iso:       key,
 				unixMs:    d.UnixMilli(),
 				isCurrent: false,
+				// 归属区间：该本地日的 [00:00, 次日 00:00) —— 用 AddDate 推进，
+				// 夏令时切换日自然是 23 / 25 小时（不是固定 24h）。
+				startMs: d.UnixMilli(),
+				endMs:   d.AddDate(0, 0, 1).UnixMilli(),
 			})
 		}
 		return out

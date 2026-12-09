@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -52,6 +53,16 @@ type Query struct {
 	Model      string           // 精确匹配 session.model（SQL 层过滤）
 	Provider   string           // 精确匹配 session.provider（SQL 层过滤）
 	Clock      func() time.Time // nil = time.Now;非 nil = 注入 clock(测试 / 跨包 deterministic)
+
+	// SkipBuckets = true 时**不跑桶聚合**（桶结果留空）。
+	//
+	// 为什么需要它：web 层的占比查询只需要明细行，桶聚合的结果会被直接丢弃
+	// —— 而桶聚合是这个包里最贵的一段（桶 tokens 查询要按 metric 的
+	// captured_at 归集；改用预计算区间前，逐行时区换算是它的大头）。
+	// "要不要桶"必须由调用方显式声明，不能靠"跑完再扔"。
+	//
+	// 零值 = false = 现有行为（CLI 路径不受影响）。
+	SkipBuckets bool
 }
 
 // Filter 是统计查询的筛选条件（精确匹配）。
@@ -204,6 +215,19 @@ type Result struct {
 	Totals       SessionStats   `json:"totals"`
 	BucketRows   []BucketRow    `json:"bucket_rows,omitempty"`
 	BucketTotals *BucketRow     `json:"bucket_totals,omitempty"`
+
+	// Timings 是本次查询的分段耗时（毫秒）。
+	//
+	// **不进 JSON 输出**（`json:"-"`）—— CLI 的 `--json` 输出必须逐字节不变，
+	// 而耗时是每次都不同的值，混进去会让"两次输出应当相同"的断言失效。
+	// web 层用它把"慢在哪一段"写进日志。
+	Timings Timings `json:"-"`
+}
+
+// Timings 是一次查询里各段的耗时（毫秒）。
+type Timings struct {
+	DetailMs  int64 // 明细聚合（sessions 查询）
+	BucketsMs int64 // 桶聚合（桶查询 + 骨架）
 }
 
 // DefaultSince 默认窗口为 7 天前。
@@ -259,17 +283,8 @@ func QueryStats(dbPath string, q Query) (*Result, error) {
 	// "stats query accepts an optional clock")。
 	//
 	// 显式 Since（web 层）优先；零值走原有推导分支 —— CLI 路径逐字不变。
-	var since time.Time
-	switch {
-	case !q.Since.IsZero():
-		since = q.Since
-	case q.Buckets != nil:
-		since = oldestBucketStart(q.now(), *q.Buckets)
-	default:
-		since = q.now().AddDate(0, 0, -7)
-	}
 	// Until 零值 = **无上界**（不是 now）—— detail SQL 与桶 SQL 都不拼上界条件。
-	until := q.Until
+	since, until := q.window()
 
 	groupBy := "session"
 	switch {
@@ -285,6 +300,7 @@ func QueryStats(dbPath string, q Query) (*Result, error) {
 
 	sqlStr, args := buildSessionStatsSQL(groupBy, q, since, until)
 
+	tDetail := time.Now()
 	rows, err := db.Query(sqlStr, args...)
 	if err != nil {
 		return nil, fmt.Errorf("查询失败: %w", err)
@@ -333,10 +349,15 @@ func QueryStats(dbPath string, q Query) (*Result, error) {
 		return a.After(*b)
 	})
 	result.Totals = sumSessions(result.Sessions)
+	result.Timings.DetailMs = time.Since(tDetail).Milliseconds()
 
 	// 桶聚合：q.Buckets != nil 时启用；显式区间（Since/Until/BucketKind 任一非零）也启用
 	// —— web 层不再走 Buckets 路径。ErrNoDatabase 整体 return error,其它错误仅 warning。
-	if q.Buckets != nil || !q.Since.IsZero() || !q.Until.IsZero() || q.BucketKind != "" {
+	//
+	// **SkipBuckets 优先于所有启用条件**：调用方明说"不要桶"，就不跑 ——
+	// 桶聚合是这个包里最贵的一段，跑了再扔是纯浪费。
+	tBuckets := time.Now()
+	if !q.SkipBuckets && (q.Buckets != nil || !q.Since.IsZero() || !q.Until.IsZero() || q.BucketKind != "") {
 		kind := q.BucketKind
 		if kind == "" {
 			kind = "day"
@@ -365,8 +386,157 @@ func QueryStats(dbPath string, q Query) (*Result, error) {
 			}
 		}
 	}
+	result.Timings.BucketsMs = time.Since(tBuckets).Milliseconds()
 
 	return result, nil
+}
+
+// tokenAggregateColumns 是四类词元的聚合表达式（明细查询与占比查询共用）。
+//
+// **两处必须逐字一致** —— 抽成常量就是为了杜绝"改了一处忘了另一处"
+// （口径分叉的后果：CLI 的明细表与网页的占比分解报出不同的词元）。
+const tokenAggregateColumns = `    CAST(COALESCE(SUM(CASE WHEN m.name = 'claude_code.token.usage' AND JSON_EXTRACT(m.labels, '$.type') = 'input'          THEN m.value END), 0) AS INTEGER) AS input_tokens,
+    CAST(COALESCE(SUM(CASE WHEN m.name = 'claude_code.token.usage' AND JSON_EXTRACT(m.labels, '$.type') = 'output'         THEN m.value END), 0) AS INTEGER) AS output_tokens,
+    CAST(COALESCE(SUM(CASE WHEN m.name = 'claude_code.token.usage' AND JSON_EXTRACT(m.labels, '$.type') = 'cacheCreation' THEN m.value END), 0) AS INTEGER) AS cache_create,
+    CAST(COALESCE(SUM(CASE WHEN m.name = 'claude_code.token.usage' AND JSON_EXTRACT(m.labels, '$.type') = 'cacheRead'     THEN m.value END), 0) AS INTEGER) AS cache_read`
+
+// 占比维度名（QueryDimensionShares 的返回值 key）。
+const (
+	DimProject  = "project"
+	DimModel    = "model"
+	DimProvider = "provider"
+)
+
+// QueryDimensionShares 一次查询返回多个维度的占比聚合行。
+//
+// **与"逐个维度单独查询"逐字等价**：每个维度的 GROUP BY、聚合表达式、筛选
+// 条件都取自现有单独查询的构造器 —— 只是拼在一条 UNION ALL 里：扫库一次，
+// 聚合 N 次（而不是扫库 N 次）。
+//
+// 各维度的分组口径（**与现状一字不差**，改这里之前先看 buildSessionStatsSQL）：
+//
+//   - project：按 `s.cwd`（**完整路径**）分组；展示名是路径末段（projectName）
+//   - model：按 `s.model` 分组；展示名 `COALESCE(s.model, 空串)`
+//   - provider：按 `s.provider` 分组；展示名 `COALESCE(s.provider, 空串)`
+//     —— **不带 labels 兜底**（与现有 byProvider 查询一致：只有 session 粒度
+//     的明细才会用 labels 里的 ccl.provider 兜底）
+//
+// 返回值：map[维度名][]SessionStats（每个维度的行按维度分组键聚合）。
+// 维度名在请求里没有的，返回的 map 里就没有那个 key（调用方按需取）。
+func QueryDimensionShares(dbPath string, q Query, dims []string) (map[string][]SessionStats, error) {
+	if len(dims) == 0 {
+		return map[string][]SessionStats{}, nil
+	}
+	if _, err := os.Stat(dbPath); err != nil {
+		if os.IsNotExist(err) {
+			return nil, fmt.Errorf("%w: %s", ErrNoDatabase, dbPath)
+		}
+		return nil, fmt.Errorf("读 db 失败: %w", err)
+	}
+	db, err := sql.Open("sqlite", dbPath+"?mode=ro")
+	if err != nil {
+		return nil, fmt.Errorf("open db: %w", err)
+	}
+	defer db.Close()
+
+	since, until := q.window()
+	sqlStr, args := buildDimensionSharesSQL(dims, q, since, until)
+	rows, err := db.Query(sqlStr, args...)
+	if err != nil {
+		return nil, fmt.Errorf("查询失败: %w", err)
+	}
+	defer rows.Close()
+
+	out := map[string][]SessionStats{}
+	for rows.Next() {
+		var dim, key string
+		var ss SessionStats
+		if err := rows.Scan(&dim, &key,
+			&ss.InputTokens, &ss.OutputTokens, &ss.CacheCreate, &ss.CacheRead); err != nil {
+			return nil, fmt.Errorf("scan: %w", err)
+		}
+		switch dim {
+		case DimProject:
+			ss.Project = projectName(key)
+		case DimModel:
+			ss.Model = key
+		case DimProvider:
+			ss.Provider = key
+		}
+		out[dim] = append(out[dim], ss)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("rows: %w", err)
+	}
+	return out, nil
+}
+
+// buildDimensionSharesSQL 按维度拼 UNION ALL 查询，返回 (sql, args)。
+//
+// 每段独立带 where 与自己的参数（过滤必须发生在聚合**之前** —— 放在外层
+// 过滤会让 totals ≠ Σ rows）。
+func buildDimensionSharesSQL(dims []string, q Query, since, until time.Time) (string, []any) {
+	var parts []string
+	var args []any
+	for _, dim := range dims {
+		groupExpr, keyExpr := dimensionGroupExpr(dim)
+		if groupExpr == "" {
+			continue // 未知维度：跳过（调用方只传三个已知值）
+		}
+		segArgs := []any{since.UnixMilli()}
+		where := "WHERE m.captured_at >= ?" + filterClause(q.Filter(), &segArgs)
+		if !until.IsZero() {
+			where += " AND m.captured_at < ?"
+			segArgs = append(segArgs, until.UnixMilli())
+		}
+		parts = append(parts, fmt.Sprintf(`
+SELECT '%s' AS dim, %s AS k,
+%s
+FROM sessions s
+LEFT JOIN metrics m ON m.session_id = s.id
+%s
+GROUP BY %s
+`, dim, keyExpr, tokenAggregateColumns, where, groupExpr))
+		args = append(args, segArgs...)
+	}
+	if len(parts) == 0 {
+		return "", nil
+	}
+	return strings.Join(parts, "\nUNION ALL\n"), args
+}
+
+// dimensionGroupExpr 返回维度的 (分组表达式, 取值表达式)。
+//
+// **分组表达式与现有单独查询逐字一致**：
+//   - project：GROUP BY s.cwd（完整路径），取值也是 s.cwd
+//   - model：GROUP BY s.model，取值 COALESCE(s.model, 空串)
+//   - provider：GROUP BY s.provider，取值 COALESCE(s.provider, 空串)
+//
+// 分组用裸列、取值用 COALESCE —— 与 buildSessionStatsSQL 相同（NULL 归到空串
+// 那一组，但展示名不是 "NULL"）。
+func dimensionGroupExpr(dim string) (groupExpr, keyExpr string) {
+	switch dim {
+	case DimProject:
+		return "s.cwd", "s.cwd"
+	case DimModel:
+		return "s.model", "COALESCE(s.model, '')"
+	case DimProvider:
+		return "s.provider", "COALESCE(s.provider, '')"
+	}
+	return "", ""
+}
+
+// window 推导查询窗口：显式 Since / Until 优先，其余沿用 QueryStats 的规则。
+func (q Query) window() (since, until time.Time) {
+	switch {
+	case !q.Since.IsZero():
+		since = q.Since
+	case q.Buckets != nil:
+		since = oldestBucketStart(q.now(), *q.Buckets)
+	default:
+		since = q.now().AddDate(0, 0, -7)
+	}
+	return since, q.Until
 }
 
 // buildSessionStatsSQL 按 group 维度动态拼 SQL，返回 (sql, args)。
@@ -433,10 +603,7 @@ SELECT
     COALESCE(s.provider, '') AS provider,
     s.cwd AS cwd,
     COALESCE(s.model, '') AS model,
-    CAST(COALESCE(SUM(CASE WHEN m.name = 'claude_code.token.usage' AND JSON_EXTRACT(m.labels, '$.type') = 'input'          THEN m.value END), 0) AS INTEGER) AS input_tokens,
-    CAST(COALESCE(SUM(CASE WHEN m.name = 'claude_code.token.usage' AND JSON_EXTRACT(m.labels, '$.type') = 'output'         THEN m.value END), 0) AS INTEGER) AS output_tokens,
-    CAST(COALESCE(SUM(CASE WHEN m.name = 'claude_code.token.usage' AND JSON_EXTRACT(m.labels, '$.type') = 'cacheCreation' THEN m.value END), 0) AS INTEGER) AS cache_create,
-    CAST(COALESCE(SUM(CASE WHEN m.name = 'claude_code.token.usage' AND JSON_EXTRACT(m.labels, '$.type') = 'cacheRead'     THEN m.value END), 0) AS INTEGER) AS cache_read,
+%s,
     COALESCE(
         (SELECT m2.labels FROM metrics m2
          WHERE m2.session_id = %s
@@ -448,7 +615,7 @@ FROM sessions s
 LEFT JOIN metrics m ON m.session_id = s.id
 %s
 %s
-`, groupExpr, sessionIDColumnForLabels(groupBy), where, groupClause)
+`, groupExpr, tokenAggregateColumns, sessionIDColumnForLabels(groupBy), where, groupClause)
 
 	return sql, args
 }

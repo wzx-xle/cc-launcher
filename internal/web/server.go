@@ -538,28 +538,55 @@ func (s *Server) handleAPIStats(w http.ResponseWriter, r *http.Request) {
 		main.ByModel = true
 	}
 
-	// 占比用的两次分组查询：与主查询**同窗口同过滤**。
-	byProject := filter
-	byProject.ByProject = true
+	// 占比要哪几个维度，取决于分组 —— **每个分组只需要两个维度**，
+	// 剩下的那个由主查询自己提供（主查询的行就是该维度的聚合结果）。
+	//
+	//   group=session  → 需要 project、model（provider 由主查询的 session 行给出）
+	//   group=project  → 需要 model、provider（project 由主查询给出）
+	//   group=provider → 需要 project、model（provider 由主查询给出）
+	//   group=model    → 需要 project、provider（model 由主查询给出）
+	//
+	// 这次改动之前是**每个维度各跑一次 QueryStats**（3~4 次），每次都自带一次
+	// 桶聚合 —— 而占比根本不用桶，桶结果被直接丢弃。实测那是本接口最大的
+	// 一笔浪费（桶聚合要按 metric 的 captured_at 归集，是这个包里最贵的一段）。
+	needProject, needModel, needProvider := false, false, false
+	switch group {
+	case "session":
+		needProject, needModel = true, true
+	case "project":
+		needModel, needProvider = true, true
+	case "provider":
+		needProject, needModel = true, true
+	case "model":
+		needProject, needProvider = true, true
+	}
+	var dims []string
+	if needProject {
+		dims = append(dims, stats.DimProject)
+	}
+	if needModel {
+		dims = append(dims, stats.DimModel)
+	}
+	if needProvider {
+		dims = append(dims, stats.DimProvider)
+	}
 
-	byModel := filter
-	byModel.ByModel = true
-
+	t0 := time.Now()
 	mainRes, err := stats.QueryStats(s.opts.DBPath, main)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	projRes, err := stats.QueryStats(s.opts.DBPath, byProject)
+	t1 := time.Now()
+
+	// 占比查询：一次 UNION ALL 把需要的维度一起查回来（各段 GROUP BY 与
+	// 逐个单独查询逐字相同 → 数值与行数零变化）。
+	shares, err := stats.QueryDimensionShares(s.opts.DBPath, filter, dims)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	modelRes, err := stats.QueryStats(s.opts.DBPath, byModel)
-	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
+	t2 := time.Now()
 
 	// provider 占比的口径必须与 CLI 的 --by-provider 一致（按 provider 真聚合）。
 	//
@@ -570,16 +597,23 @@ func (s *Server) handleAPIStats(w http.ResponseWriter, r *http.Request) {
 	//   - group=project / model：每行是一个分组（一个 project / model），
 	//     行的 provider 列只是该分组里**任意一个** provider → 直接复用会
 	//     把多 provider 的分组错误归到其中一个 → 必须单独查一次
+	//
+	// 注意 group=session 这一路复用主查询时，provider 名走的是 session 粒度
+	// 的 **labels 兜底**（sessions.provider 为空时取 labels 里的 ccl.provider）；
+	// 而单独查 byProvider 时**没有**兜底。两者口径本来就不同，本次改动
+	// **原样保留**（不为了"统一"而改变任何一个数字）。
 	providerRows := mainRes.Sessions
-	if group == "project" || group == "model" {
-		byProvider := filter
-		byProvider.ByProvider = true
-		providerRes, err := stats.QueryStats(s.opts.DBPath, byProvider)
-		if err != nil {
-			writeJSONError(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		providerRows = providerRes.Sessions
+	if needProvider {
+		providerRows = shares[stats.DimProvider]
+	}
+
+	projectRows := mainRes.Sessions
+	if needProject {
+		projectRows = shares[stats.DimProject]
+	}
+	modelRows := mainRes.Sessions
+	if needModel {
+		modelRows = shares[stats.DimModel]
 	}
 
 	// 会话数：**不能**用 len(mainRes.Sessions)——分组查询下那是"分组数"
@@ -591,6 +625,14 @@ func (s *Server) handleAPIStats(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	t3 := time.Now()
+
+	// 分段耗时：写进 daemon 日志。
+	//
+	// 为什么要有这个：30d 窗口的慢查询曾经查不出慢在哪 —— 只能看到"整个请求
+	// 2.5 秒"，分不清是明细、占比、桶聚合还是开库慢。分段打点让下一次再看
+	// 慢请求时能直接读出是哪一段。
+	logStatsPhases(win.label, group, t0, t1, t2, t3, mainRes.Timings)
 
 	// 缓存占比：总量为零时是 **null**（比例无定义）—— 字段仍然在，
 	// 「无定义」是**展示层**的事（前端拿 total==0 决定显示占位符还是 0%）。
@@ -609,9 +651,9 @@ func (s *Server) handleAPIStats(w http.ResponseWriter, r *http.Request) {
 		},
 		Sessions:  toAPISessions(mainRes.Sessions),
 		Buckets:   toAPIBuckets(mainRes.BucketRows, kind),
-		Projects:  sharesFrom(projRes.Sessions, "project", mainRes.Totals),
+		Projects:  sharesFrom(projectRows, "project", mainRes.Totals),
 		Providers: sharesFrom(providerRows, "provider", mainRes.Totals),
-		Models:    sharesFrom(modelRes.Sessions, "model", mainRes.Totals),
+		Models:    sharesFrom(modelRows, "model", mainRes.Totals),
 	}
 
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -625,6 +667,28 @@ func writeJSONError(w http.ResponseWriter, code int, msg string) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(code)
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg})
+}
+
+// logStatsPhases 把一次 /api/stats 请求的分段耗时写进 daemon 日志。
+//
+// **为什么要有这个**：30d 窗口慢的时候，光看"整个请求 2.5 秒"根本不知道慢
+// 在哪 —— 是明细聚合、是占比查询、是桶聚合，还是开库本身慢？打点之后，
+// 下一次看到慢请求就能直接读出是哪一段，不必再靠猜。
+//
+// 输出示例：
+//
+//	stats window=30d group=session detail=35ms buckets=120ms shares=80ms count=1ms total=236ms
+//
+// 写到 stderr（daemon 的日志出口就是 stderr → ~/.cc-launcher/serve.log）。
+func logStatsPhases(window, group string, t0, tMain, tShares, tCount time.Time, timings stats.Timings) {
+	fmt.Fprintf(os.Stderr,
+		"stats window=%s group=%s detail=%dms buckets=%dms shares=%dms count=%dms total=%dms\n",
+		window, group,
+		timings.DetailMs, timings.BucketsMs,
+		tShares.Sub(tMain).Milliseconds(),
+		tCount.Sub(tShares).Milliseconds(),
+		tCount.Sub(t0).Milliseconds(),
+	)
 }
 
 // writeJSON 返回 JSON 响应。

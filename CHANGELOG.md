@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Refactor
+- **web 控制台的用量查询（`/api/stats`）从「6 次数据库查询」降到「3 次」** —— 30d / 90d 窗口的慢查询（Windows 上实测 2.3–2.5s）有三处结构性浪费，本次全部拆掉：
+  - **最贵的桶聚合被跑了三遍** —— `internal/web/server.go` 依次跑 `main` / `byProject` / `byModel` 三次 `stats.QueryStats`，而 `stats.QueryStats` 在 `Since` 非零时**无条件附带桶聚合**，后两次的桶结果被直接丢弃（只用了 `.Sessions`）。现在占比查询显式声明 `SkipBuckets`，**一个请求只跑一次桶聚合**
+  - **占比查询重复扫库** —— project / provider / model 三份占比是三次独立全表扫描；现在合并成一条 `UNION ALL` 查询（**各段的 `GROUP BY` 与聚合表达式复用明细查询的同一段 SQL 构造器** → 数值与行数零变化）
+  - **桶归集逐行做时区换算** —— `internal/stats/bucket.go` 用 `strftime(..., 'localtime')` 对**每一行** metric 做本地日/时换算；现在由 Go 侧预计算每个桶的 `[start, end)` 区间，SQL 侧用 CASE 表达式归桶
+    - **为什么换掉它**：`localtime` 的成本在每行上，而且**强平台相关** —— Linux 上本地时区换算便宜，Windows 上同一份代码实测 454ms 里约 400ms 是它。换成预计算区间后，两个平台的耗时口径一致
+    - **四种写法的实测对比**（本机真实库，31 桶 / 窗口内约 12k 行 metric）：每桶一条 SQL 240ms、JOIN 常量表 range join 116ms、旧 `strftime` 78ms、**CASE 71ms** —— range join 与每桶一条 SQL 都要让每行跟每桶比一遍，CASE 没有 join 开销
+    - **实测收益**（本机，真实库快照）：`/api/stats?window=30d` **384ms → 226ms**，`window=90d` **677ms → 534ms**；30d 的分段耗时变成 detail 37ms / buckets 94ms / shares 87ms / count 4ms
+  - **对外行为零变化**：同一份 db 快照，旧二进制与新二进制跑 `/api/stats`，**14 个窗口 × 分组组合全部逐字节一致**（除 `generated_at`）；`ccl stats --day 1/7/30/90 --json` 输出同样逐字节一致
+  - `stats.Query` 新增 `SkipBuckets` 字段（零值 = 现有行为，CLI 路径不受影响）；`stats.QueryDimensionShares` 是新增的对外函数
+  - **`stats.Result` 新增 `Timings` 字段，带 `json:"-"` —— 不进 JSON 输出**（CLI 的 `--json` 必须逐字节不变，而耗时每次都不同）
+
+### Features
+- **daemon 记录每次 `/api/stats` 请求的分段耗时**：明细 / 桶 / 占比 / 会话计数四段 + 窗口 + 分组 + 总耗时，写进 daemon 日志（`~/.cc-launcher/serve.log`），格式如 `stats window=30d group=session detail=37ms buckets=94ms shares=87ms count=4ms total=224ms`
+  - **为什么**：30d 窗口慢的时候，光看"整个请求 2.5 秒"根本不知道慢在哪 —— 是明细聚合、占比查询、桶聚合，还是开库本身慢？打点之后下一次看到慢请求就能直接读出是哪一段，不必再靠猜
+  - 这一条也顺带用来定位 Windows 上「按数据量比例解释不了的多 3 倍开销」（该机器 373 sessions / 80,687 metrics，按比例推算应约 0.85s，实测 2.5s）—— 至今未定位，需要在 Windows 上跑一次拿打点数据
+
+### Tests
+- **桶归属 parity 测试**：同一批 metric 行，用「旧的逐行本地时区换算」与「新的预计算区间 + CASE」归桶，每桶的 sessions 计数与四类词元**必须完全相等** —— 覆盖夏令时**前拨日**（本地 02:00 不存在）与**回拨日**（本地 01:00 出现两次）
+  - **参考实现放在 Go 侧**（用同一个 `loc` 逐行换算），**不能**用 SQL 的 `strftime(..., 'localtime')`：SQLite 的 `'localtime'` modifier 用的是 **Go 的 `time.Local`**（modernc.org/sqlite 是纯 Go 实现），而 `time.Local` 在进程启动时一次性固化 —— 测试里改 `TZ` 环境变量**改不动它**（实测：TZ 从空改成 America/New_York 后 sqlite 的 localtime 输出不变）
+  - 另有一条断言直接钉住 DST 形态：回拨日 `01:00` 桶的区间**横跨两小时**，前拨日 `02:00` 桶区间**为空**
+- **占比合并查询的口径等价性测试**：断言「一条 UNION ALL 查询」与「逐个维度单独查询」的结果**逐行相等**（同条目、同词元），且三合一与单查也相等
+- **web 层占比等价性测试**：四种分组（session / project / provider / model）下，`projects` / `providers` / `models` 三份分解与改造前**逐项相同**（名字、词元、占比）
+- `SkipBuckets` 的测试：桶结果为空，而 session 明细与 totals 与不设该字段时**逐字相同**
+
+### Docs
+- `bin/capture-stats-baseline.sh`：采集 `/api/stats` 响应的基线并逐文件比对两个基线目录 —— 用于「查询路径改造不得改变响应」这类验收（Windows 上也用它跑验收）
+
+### OpenSpec
+- `web-stats-query-latency`：web 控制台用量查询的耗时优化（桶聚合去重、占比合并、桶归集换掉逐行时区换算、分段耗时打点）
+
 ## [0.29.1] - 2026-12-09 — 测试断言按列名定位
 
 ### Fix
