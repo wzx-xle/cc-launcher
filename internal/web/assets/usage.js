@@ -770,17 +770,39 @@
       x1: PAD.l, y1: xAxisY, x2: PAD.l + plotW, y2: xAxisY,
       stroke: 'var(--axis)', 'stroke-width': 1
     }));
-    var step = Math.max(1, Math.ceil(n / Math.max(2, Math.floor(plotW / 62))));
+    /* --- x 轴刻度 ---
+     *
+     *   - **小时桶**（今日 / 昨日）：**逐小时全部标出**，标签只写小时数。
+     *     以前是按"每 N 个标一个"抽稀的（24 个小时只画出 13 个刻度），
+     *     想看清某个钟点的用量得在脑子里做插值 —— 而"这个钟点有没有用量"
+     *     恰恰是看小时趋势时最常问的问题。
+     *   - **日桶**（7d / 30d / 90d）：保持抽稀 —— 30 个刻度全画会挤成一团。
+     *
+     * 窄屏时 24 个刻度也会互相压字（每个标签至少 ~20px）→ 小时轴退回收稀。
+     */
+    var hourAxis = /^\d{2}:00\*?$/.test(buckets[0].label || '');
+    var step = hourAxis
+      ? (plotW / n >= 20 ? 1 : 2)
+      : Math.max(1, Math.ceil(n / Math.max(2, Math.floor(plotW / 62))));
     buckets.forEach(function (b, i) {
       if (i % step !== 0 && i !== n - 1) { return; }
       var t = svg('text', {
         x: center(i), y: xAxisY + 16, 'text-anchor': 'middle', class: 'tick'
       });
-      t.textContent = b.label || '';
+      t.textContent = hourAxis ? hourTick(b.label) : (b.label || '');
       root.appendChild(t);
     });
 
     host.appendChild(root);
+  }
+
+  /* hourTick 把小时桶标签压成"只写小时"：'17:00' → '17'、'17:00*' → '17*'。
+   *
+   * 分钟在小时轴上是纯噪音（24 个刻度一行，全是 ":00"）。当前小时的 "*"
+   * 保留 —— 它是"这一格还在进行中"的唯一视觉标记（tooltip 里也有）。
+   */
+  function hourTick(label) {
+    return (label || '').replace(/^(\d{2}):00/, '$1');
   }
 
   /* roundedTopPath 生成"顶端 4px 圆角、底端方角"的柱形路径。 */
