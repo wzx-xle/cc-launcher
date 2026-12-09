@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.29.1] - 2026-12-09 — 测试断言按列名定位
+
 ### Fix
 - **修 CI：`cmd/cc-launcher` 的桶表 smoke 断言不再把「缓存占比」当成「词元总数」** —— 桶表加了 `CACHE_PCT` 列之后，原来那条「末列应是 humanize 数字形态」的断言从 `TOKENS` 列滑到了 `CACHE_PCT` 列上（百分比 → 断言红）
   - **同一个坑在本次改动里出现两次**：加 `CACHE_PCT` 列时 `internal/stats/bucket_test.go` 已经踩过一次（改成按列名定位），`cmd/cc-launcher/smoke_test.go` 里同一处却漏了 —— 断言**还在跑，只是测的是另一列**，本地完全看不出来
