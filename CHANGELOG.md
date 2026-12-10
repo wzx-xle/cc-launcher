@@ -29,6 +29,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   - **未修复版**：阶段 1 决定性断言 **FAIL**（daemon PID 就在控制台进程列表里）；鼠标关掉终端窗口后阶段 2 **3/3 FAIL** —— daemon 死了、`:4318` 不通、`serve.log` 出现「收到信号 terminated」
   - **修复版**：阶段 1 **4/4 PASS**（daemon 已脱离控制台）；鼠标关掉终端窗口后阶段 2 **3/3 PASS** —— daemon 仍存活、端口仍通、日志没有新增误杀指纹
   - 窗口是**用真实鼠标事件点的关闭按钮**（`SetCursorPos` + `mouse_event`），不是 `Stop-Process` 那种绕过控制台事件的关法 —— 否则测不到 `CTRL_CLOSE_EVENT` 这条路径
+- `internal/release/psscript_test.go`：把 `bin/verify-windows-daemon-detach.ps1` 登记进 `psScripts` 清单
+  - **之前它不在清单里** → 仓库那两条守卫测试（`.ps1` 必须带 UTF-8 BOM、必须 CRLF 行尾）**根本没覆盖它** → BOM 漏了、CRLF 漏了，一路绿灯到实机才炸。**新增 .ps1 必须登记进清单**，否则守卫是假的
 
 ### OpenSpec
 - `windows-daemon-detach`：Windows 上 daemon 脱离启动它的控制台（`DETACHED_PROCESS`）

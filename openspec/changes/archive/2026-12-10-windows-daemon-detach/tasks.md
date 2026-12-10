@@ -22,8 +22,8 @@
 ## 4. 收尾
 
 - [x] 4.1 `CHANGELOG.md` 的 `[Unreleased]` 段记一句（Windows 上 daemon 脱离终端控制台；关窗口不再误杀 daemon）
-- [ ] 4.2 `openspec archive` 归档；归档后**逐条比对主 spec 里那条 requirement 的场景数**（MODIFIED 是整条替换）
-- [ ] 4.3 归档后把 `openspec/specs/daemon-lifecycle/spec.md` 的该条 requirement 单独读一遍，确认 Windows 段落和 5 条场景都在
+- [x] 4.2 `openspec archive` 归档；归档后**逐条比对主 spec 里那条 requirement 的场景数**（MODIFIED 是整条替换）
+- [x] 4.3 归档后把 `openspec/specs/daemon-lifecycle/spec.md` 的该条 requirement 单独读一遍，确认 Windows 段落和 5 条场景都在
 
 ## 附录：验证记录（2026-12-10 实机）
 

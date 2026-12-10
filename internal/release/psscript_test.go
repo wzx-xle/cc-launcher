@@ -24,6 +24,10 @@ import (
 var psScripts = []string{
 	filepath.Join("..", "..", "bin", "bump-scoop.ps1"),
 	filepath.Join("..", "..", "bin", "bump-version.ps1"),
+	// verify-windows-daemon-detach.ps1 曾漏掉 BOM —— 清单里没有它，这两条
+	// 测试就都覆盖不到它，于是它一路绿灯到实机才炸：PS 5.1 按 ANSI 解码
+	// 中文 → 整份脚本语法错误，阶段 1 都进不去。**新增 .ps1 必须登记进这里。**
+	filepath.Join("..", "..", "bin", "verify-windows-daemon-detach.ps1"),
 }
 
 // TestPowerShellScriptsHaveUTF8BOM 守住 BOM。
