@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Tests
+- `internal/release/psscript_test.go`：`.ps1` 的字节级约定守卫（BOM + CRLF）改成**自动发现**仓库里所有 `.ps1`，不再靠手写清单
+  - 之前是手写的 `psScripts` 数组 —— **新增 .ps1 忘了登记，那两条守卫就完全不覆盖它**：`verify-windows-daemon-detach.ps1`（2026-12-10 加入）就漏登记过 → BOM 漏了、CRLF 漏了，一路绿灯到 Windows 实机才炸（PS 5.1 按 ANSI 解码中文 → 整份脚本语法错误，验证脚本连阶段 1 都进不去）
+  - 现在遍历仓库自动收集 → 「新增 .ps1 要记得登记」这个**需要人记得的步骤**没有了
+  - 另加一条**防空转**断言：发现逻辑一旦匹配不到任何文件，两条守卫会静默变成恒绿（一个文件都不检查就全绿）→ 现在直接 fail。这跟上面那个 bug 是**同一个失败模式**，只是换了个入口
+
 ## [1.0.1] - 2026-12-10 — Windows 上关终端不再误杀 daemon
 
 ### Fix
