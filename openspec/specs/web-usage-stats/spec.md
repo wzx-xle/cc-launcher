@@ -633,11 +633,13 @@ The endpoint's response MUST NOT change: the `buckets` array, the bucket labels 
 
 The daemon MUST expose `GET /api/stats/export`, which MUST return the usage data of the requested window and filters as a CSV file.
 
-The endpoint MUST accept the same window and filter parameters as `GET /api/stats` — `window`, `from`, `to`, `project`, `provider` — and MUST resolve them exactly as that endpoint does, so that an export of a window yields the same numbers the dashboard shows for it. The endpoint MUST NOT accept a `group` parameter: the granularity of the export is stated by `by`.
+The endpoint MUST accept the same window and filter parameters as `GET /api/stats` — `window`, `from`, `to`, `project`, `provider` — and MUST resolve them exactly as that endpoint does, so that an export covers exactly the data the dashboard shows for that window. The endpoint MUST NOT accept a `group` parameter: the granularity of the export is stated by `by`.
 
 The endpoint MUST accept a `by` parameter whose value is `bucket` or `session`, and MUST reject any other value — a missing one included — with `400`.
 
-`by=bucket` MUST return one row per time bucket of the window: the same buckets the dashboard's trend chart renders, in the same order, with the same token counts. `by=session` MUST return one row per session of the window: the same sessions the dashboard's session table renders, in the same order.
+`by=bucket` MUST return one row per hour of the window: every local hour the window covers, in chronological order, with the token counts of that hour. An hour with no usage MUST still have a row carrying zero counts, so that the number of rows is the number of hours in the window and an hour without usage can be told from an hour that is missing. The hourly rows of the export, aggregated by their local day, MUST carry the same totals as the daily buckets the dashboard's trend chart renders for that window.
+
+`by=session` MUST return one row per session of the window: the same sessions the dashboard's session table renders, in the same order.
 
 The response MUST carry the content type `text/csv; charset=utf-8` and a `Content-Disposition` header naming the file, and the file name MUST carry the calendar days the window covers.
 
@@ -653,9 +655,17 @@ The session rows MUST NOT carry a session whose model is empty and whose total t
 
 The dashboard MUST offer the export as two buttons at the head of its session table — one exporting by bucket, one exporting by session. Each button's link MUST state the window as the concrete calendar days the dashboard is currently showing, so that the export covers exactly the range on screen even when the dashboard is left open across midnight, and so that the same link yields the same file every time. A button MUST be disabled while the view it exports holds no rows.
 
-#### Scenario: the bucket export carries the buckets of the window
-- **WHEN** a client requests `GET /api/stats/export?by=bucket&window=7d` and the dashboard's trend chart shows seven daily buckets for that window
-- **THEN** the file carries a header row and seven rows, and every row's token counts equal the counts the chart's bucket carries
+#### Scenario: the bucket export carries one row per hour of the window
+- **WHEN** a client requests `GET /api/stats/export?by=bucket&window=7d`
+- **THEN** the file carries a header row and one hundred and sixty-eight rows, one per hour of the seven days the window covers
+
+#### Scenario: an hour without usage still has a row
+- **WHEN** a client requests `GET /api/stats/export?by=bucket&window=7d` and one of the window's hours carries no tokens at all
+- **THEN** that hour has a row, and its token counts are zero
+
+#### Scenario: the hourly rows aggregate into the daily buckets of the chart
+- **WHEN** a client requests `GET /api/stats/export?by=bucket&window=7d` and groups the file's rows by their local day
+- **THEN** each day's totals equal the totals the dashboard's trend chart shows for that day
 
 #### Scenario: the session export carries the session identifier
 - **WHEN** a client requests `GET /api/stats/export?by=session&window=7d`
@@ -696,3 +706,4 @@ The dashboard MUST offer the export as two buttons at the head of its session ta
 #### Scenario: the export button is disabled while there is nothing to export
 - **WHEN** the dashboard shows a window that holds no session rows
 - **THEN** the export button of the session table is disabled
+
