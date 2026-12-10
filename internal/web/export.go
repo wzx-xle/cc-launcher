@@ -92,7 +92,7 @@ func (s *Server) exportRows(by string, sw *statsWindow) ([]string, [][]string, e
 	return nil, nil, fmt.Errorf("未知导出粒度: %q", by)
 }
 
-// exportBucketRows 导**小时桶** —— 窗口内的每一个小时一行。
+// exportBucketRows 导**小时桶** —— 有用量的那些小时，**最新的在前**。
 //
 // **按天分片**（design D2）：小时桶在 stats 包里是「单天」概念（桶的 key 是
 // 钟点，一天一个 key 空间 → 不同天的同一钟点会互相覆盖，所以 stats 对
@@ -110,8 +110,13 @@ func (s *Server) exportRows(by string, sw *statsWindow) ([]string, [][]string, e
 // 分片**不改变任何一行的归属**：每个 metric 行按 captured_at 落到哪个
 // (天, 小时) 区间，分不分片都一样（见 export_test.go 里的等价性断言）。
 //
-// **零值小时也出行**（design D1）：行数固定 = 24 × 天数，"这一小时没有用量"
-// 与"这一小时不在文件里"必须是两回事。
+// **空桶跳过**（四类词元全为 0 的那个小时不导出）：这是一张**用量**表，
+// 一行全是 0 没有任何信息量（缓存占比那一列还是空的）；而「会话开始了但
+// 没消耗词元」这件事在**按会话导出**里看得到（具名 model 的零词元会话
+// 是保留的）。
+//
+// **时间倒排**（最新的在前）：与**按会话导出**的排序约定一致（那边是
+// started_at 倒序）—— 两个导出文件放在一起看，顺序约定是同一个。
 func (s *Server) exportBucketRows(sw *statsWindow) ([]string, [][]string, error) {
 	q := sw.query
 	header := []string{"时间", "会话数", "输入", "输出", "缓存写入", "缓存读取", "总词元", "缓存占比"}
@@ -125,6 +130,9 @@ func (s *Server) exportBucketRows(sw *statsWindow) ([]string, [][]string, error)
 			return nil, nil, err
 		}
 		for _, b := range toAPIBuckets(rows, exportBucketKind) {
+			if b.Input == 0 && b.Output == 0 && b.CacheCreation == 0 && b.CacheRead == 0 {
+				continue // 空桶：这个小时什么用量都没有 → 不导出
+			}
 			out = append(out, []string{
 				// 行的标识用 bucket_iso（跨天唯一）；label 只是钟点，跨天会重复。
 				b.BucketISO,
@@ -137,6 +145,11 @@ func (s *Server) exportBucketRows(sw *statsWindow) ([]string, [][]string, error)
 				csvRatio(b.CacheRatio),
 			})
 		}
+	}
+	// 倒排：最新的在前（分片出来是升序的）。
+	// 逐日分片各自是升序，拼接后整体也是升序 → 反转一次即可。
+	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
+		out[i], out[j] = out[j], out[i]
 	}
 	return header, out, nil
 }

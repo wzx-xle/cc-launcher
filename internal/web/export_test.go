@@ -142,11 +142,11 @@ func TestExport_BucketParityWithStats(t *testing.T) {
 	statsData := fetchStats(t, client, ts.URL+"/api/stats?window=7d")
 	bucketCSV := exportCSV(t, client, ts.URL+"/api/stats/export?by=bucket&window=7d")
 
-	// 行数固定 = 24 × 天数（零值小时也出行）
-	wantRows := 24 * len(statsData.Buckets)
-	if len(bucketCSV.rows) != wantRows {
-		t.Fatalf("7 天窗口应导出 %d 行（24 × %d 天）, got %d",
-			wantRows, len(statsData.Buckets), len(bucketCSV.rows))
+	// 行数：跳过空桶后 ≤ 24 × 天数
+	maxRows := 24 * len(statsData.Buckets)
+	if len(bucketCSV.rows) > maxRows {
+		t.Fatalf("导出的桶数 %d 不该超过 24 × %d 天 = %d",
+			len(bucketCSV.rows), len(statsData.Buckets), maxRows)
 	}
 
 	// 按本地日聚合
@@ -167,13 +167,19 @@ func TestExport_BucketParityWithStats(t *testing.T) {
 		a.cacheCreation += mustInt(t, row[4])
 		a.cacheRead += mustInt(t, row[5])
 	}
-	if len(byDay) != len(statsData.Buckets) {
-		t.Fatalf("导出的小时桶聚成 %d 天, /api/stats 有 %d 个日桶", len(byDay), len(statsData.Buckets))
+	// 导出的天数可以比 /api/stats 的日桶少 —— 整天没有用量的日子，
+	// 它的桶全是空的 → 跳过（下面逐条核对时会对上）。
+	if len(byDay) > len(statsData.Buckets) {
+		t.Fatalf("导出的小时桶聚成 %d 天, 比 /api/stats 的 %d 个日桶还多", len(byDay), len(statsData.Buckets))
 	}
 	for _, b := range statsData.Buckets {
 		a, ok := byDay[b.BucketISO]
 		if !ok {
-			t.Fatalf("导出的小时桶里没有 %s 这一天", b.BucketISO)
+			// 这一天整个没有用量 → 导出里没有它是对的（空桶跳过）
+			if b.Input != 0 || b.Output != 0 || b.CacheCreation != 0 || b.CacheRead != 0 {
+				t.Fatalf("%s 这一天有用量，却没出现在导出里", b.BucketISO)
+			}
+			continue
 		}
 		if a.sessions != b.Sessions {
 			t.Fatalf("%s 的会话数: 导出聚合 %d ≠ /api/stats %d", b.BucketISO, a.sessions, b.Sessions)
@@ -229,10 +235,11 @@ func TestExport_ShardedEqualsPerDay(t *testing.T) {
 
 	sharded := exportCSV(t, client, ts.URL+"/api/stats/export?by=bucket&window=7d")
 
-	// 逐日单独查（同一条路径），按时间顺序拼
+	// 逐日单独查（同一条路径）。导出是**倒排**的，所以逐日结果也要按
+	// 「天从新到旧」拼，才会与分片后的整体顺序一致。
 	var perDay [][]string
 	today := time.Now()
-	for d := 6; d >= 0; d-- {
+	for d := 0; d <= 6; d++ {
 		day := today.AddDate(0, 0, -d).Format("2006-01-02")
 		got := exportCSV(t, client,
 			ts.URL+"/api/stats/export?by=bucket&window=custom&from="+day+"&to="+day)
@@ -254,30 +261,45 @@ func TestExport_ShardedEqualsPerDay(t *testing.T) {
 	}
 }
 
-// TestExport_ZeroHourStillHasRow 断言**没有用量的钟点也出行**（零值行）。
+// TestExport_SkipsEmptyBuckets 断言**空桶（四类词元全为 0）被跳过**。
 //
-// 「这一小时没有用量」与「这一小时不在文件里」必须是两回事 —— 否则分析工具
-// （透视表）分不清零值与缺失（design D1）。
-func TestExport_ZeroHourStillHasRow(t *testing.T) {
+// 这是一张**用量**表：一行全是 0 没有任何信息量（缓存占比那一列还是空的）。
+// 而「会话开始了但没消耗词元」这件事在**按会话导出**里看得到。
+func TestExport_SkipsEmptyBuckets(t *testing.T) {
 	ts, srv, _ := newTestServer(t)
 	client := authedClient(t, ts, srv)
 
 	got := exportCSV(t, client, ts.URL+"/api/stats/export?by=bucket&window=7d")
-	if len(got.rows) != 24*7 {
-		t.Fatalf("7 天窗口应导出 168 行, got %d", len(got.rows))
+	if len(got.rows) == 0 {
+		t.Fatal("7 天窗口一行都没导出 —— 测试数据不对")
 	}
-	zero := 0
+	if len(got.rows) > 24*7 {
+		t.Fatalf("导出 %d 行，不该超过 24 × 7", len(got.rows))
+	}
 	for _, row := range got.rows {
 		if row[2] == "0" && row[3] == "0" && row[4] == "0" && row[5] == "0" {
-			zero++
-			// 零值行的缓存占比必须留空（比例无定义 ≠ 0）
-			if row[7] != "" {
-				t.Fatalf("零值行的缓存占比应留空, got %q", row[7])
-			}
+			t.Fatalf("空桶不该出现在导出里: %v", row)
 		}
 	}
-	if zero == 0 {
-		t.Fatal("7 天窗口里一个零值小时都没有 —— 测试数据不对，或零值行被过滤了")
+}
+
+// TestExport_BucketsAreNewestFirst 断言**时间倒排**（最新的在前）。
+//
+// 与**按会话导出**的排序约定一致（那边是 started_at 倒序）—— 两个导出
+// 文件放在一起看，顺序约定是同一个。
+func TestExport_BucketsAreNewestFirst(t *testing.T) {
+	ts, srv, _ := newTestServer(t)
+	client := authedClient(t, ts, srv)
+
+	got := exportCSV(t, client, ts.URL+"/api/stats/export?by=bucket&window=7d")
+	if len(got.rows) < 2 {
+		t.Skipf("导出的行数太少（%d），排不出顺序", len(got.rows))
+	}
+	for i := 1; i < len(got.rows); i++ {
+		prev, cur := got.rows[i-1][0], got.rows[i][0]
+		if prev < cur {
+			t.Fatalf("第 %d 行的时间 %q 比下一行 %q 新 —— 应为倒排", i, prev, cur)
+		}
 	}
 }
 

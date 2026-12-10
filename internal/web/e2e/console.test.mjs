@@ -398,8 +398,8 @@ test('用量视图：按桶 / 按会话两个导出按钮都能下到 CSV', asyn
     assert.ok(/会话数|会话ID/.test(lines[0]),
       c.sel + ' 的表头应是中文列名，实际：' + lines[0]);
 
-    /* 按桶导出是**小时**粒度：行数 = 24 × 窗口天数，每行的时间形如
-     * "YYYY-MM-DDTHH:00"（比屏幕趋势图的日柱细）。
+    /* 按桶导出是**小时**粒度：每行的时间形如 "YYYY-MM-DDTHH:00"（比屏幕
+     * 趋势图的日柱细），**时间倒排**（最新的在前），**空桶跳过**。
      *
      * **天数不能写死**：前面的用例「所有按钮点一遍」会把预设挨个点一遍，
      * 窗口可能已经是 30 天了 —— 所以从链接里钉死的 from/to 算。 */
@@ -410,11 +410,22 @@ test('用量视图：按桶 / 按会话两个导出按钮都能下到 CSV', asyn
       const from = new Date(fm[1] + 'T00:00:00');
       const to = new Date(tm[1] + 'T00:00:00');
       const days = Math.round((to - from) / 86400000) + 1;
-      assert.equal(lines.length - 1, days * 24,
-        '按小时导出应是 24 × ' + days + ' = ' + (days * 24) + ' 行，实际 ' + (lines.length - 1) + ' 行');
-      for (const l of lines.slice(1)) {
-        assert.ok(/^\d{4}-\d{2}-\d{2}T\d{2}:00,/.test(l),
-          '时间列应是小时粒度（YYYY-MM-DDTHH:00），实际：' + l);
+      const rows = lines.slice(1);
+      assert.ok(rows.length <= days * 24,
+        '导出行数 ' + rows.length + ' 不该超过 24 × ' + days);
+      let prev = null;
+      for (const l of rows) {
+        const m = /^(\d{4}-\d{2}-\d{2}T\d{2}:00),/.exec(l);
+        assert.ok(m, '时间列应是小时粒度（YYYY-MM-DDTHH:00），实际：' + l);
+        if (prev !== null) {
+          assert.ok(prev >= m[1],
+            '时间应倒排（最新的在前）：' + prev + ' 出现在 ' + m[1] + ' 之前');
+        }
+        prev = m[1];
+        /* 空桶跳过：四类词元全是 0 的行不该在文件里 */
+        const f = l.split(',');
+        assert.ok(!(f[2] === '0' && f[3] === '0' && f[4] === '0' && f[5] === '0'),
+          '空桶不该出现在导出里：' + l);
       }
     }
 
