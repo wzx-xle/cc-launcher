@@ -15,12 +15,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
     - **不是 `CREATE_NEW_PROCESS_GROUP` 就够了**：它只挡 Ctrl+C，挡不住 `CTRL_CLOSE_EVENT`（后者发给所有附着进程，不管进程组）—— 单用它两个症状一个都修不了
     - **日志不受影响**：stdout/stderr 走的是文件句柄，`STARTF_USESTDHANDLES` 与控制台附着是两件独立的事
     - **Unix 行为一字未改**（`Setpgid=true` 本来就对）。Windows 上 daemon 因此不再收到 SIGTERM → `ccl serve --stop` 仍是硬杀（与今天一样；今天那个"优雅退出"其实是被误杀顺带触发的巧合，不是设计）
+- **`bin/verify-windows-daemon-detach.ps1` 在 Windows PowerShell 5.1 下跑不起来** —— 两个编码坑，都会让验证结论失真
+  - **脚本文件缺 UTF-8 BOM**：PS 5.1 读无 BOM 的 .ps1 按系统 ANSI(GBK) 解码 → 中文全变乱码 → **直接语法错误**（阶段 1 都进不去）。仓库 `.gitattributes` 第 3-9 行早就写明「.ps1 需要 UTF-8 with BOM」，`bin/` 下另外两个 .ps1 也都有 BOM —— 只有这个新脚本漏了
+  - **读 `serve.log` 没指定编码**：`Get-Content` 默认按 ANSI 解码 Go 写的 UTF-8 日志 → 「监听 :4318」「收到信号 terminated」这些中文匹配全部落空。**后果不是报红，是报绿**：阶段 2 的「关窗口没有触发 SIGTERM」断言会恒真 —— daemon 真被误杀了也看不出来（恒绿比误报红危险得多）。改成 `-Encoding UTF8`（5.1 / 7+ 语义一致）
+  - 顺带：阶段 2「daemon 进程仍然存活」断言**失败时**的详情文案原来还写「仍在进程表里」，改成按实际结果二选一
 
 ### Tests
 - `cmd/cc-launcher/probe_windows_test.go`（Windows-only）：钉住 `CreationFlags` 含 `DETACHED_PROCESS` + `CREATE_NEW_PROCESS_GROUP`、`HideWindow` 为真 —— 这个 bug 不报错不崩溃、只是"东西悄悄没了"，光靠注释钉不住
 - `bin/verify-windows-daemon-detach.ps1`：Windows 上验证 daemon 已脱离控制台
   - 阶段 1：用 `GetConsoleProcessList` 断言 daemon 的 PID **不在**启动它的控制台的进程列表里（决定性断言），顺带断言日志仍落盘
   - 阶段 2：关掉终端窗口后跑 —— 断言 daemon 仍存活 + `:4318` 仍在服务 + `serve.log` 没有新增「收到信号 terminated」
+- **Windows 实机验证：未修复版 vs 修复版各跑一遍阶段 1 + 阶段 2**（两个 binary 分别是 `c84c401` 与 HEAD 单独构建出来的）
+  - **未修复版**：阶段 1 决定性断言 **FAIL**（daemon PID 就在控制台进程列表里）；鼠标关掉终端窗口后阶段 2 **3/3 FAIL** —— daemon 死了、`:4318` 不通、`serve.log` 出现「收到信号 terminated」
+  - **修复版**：阶段 1 **4/4 PASS**（daemon 已脱离控制台）；鼠标关掉终端窗口后阶段 2 **3/3 PASS** —— daemon 仍存活、端口仍通、日志没有新增误杀指纹
+  - 窗口是**用真实鼠标事件点的关闭按钮**（`SetCursorPos` + `mouse_event`），不是 `Stop-Process` 那种绕过控制台事件的关法 —— 否则测不到 `CTRL_CLOSE_EVENT` 这条路径
 
 ### OpenSpec
 - `windows-daemon-detach`：Windows 上 daemon 脱离启动它的控制台（`DETACHED_PROCESS`）

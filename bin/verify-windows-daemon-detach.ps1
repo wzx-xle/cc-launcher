@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     验证 Windows 上 ccl daemon 已脱离启动它的控制台（windows-daemon-detach）。
 
@@ -119,7 +119,9 @@ function Test-HasConsole {
 
 function Get-DaemonPid {
     if (-not (Test-Path $PidFile)) { return 0 }
-    $raw = Get-Content $PidFile -Raw -ErrorAction SilentlyContinue
+    # -Encoding UTF8：pid 文件是纯 ASCII，但显式指定编码可避免
+    # PS 5.1 按 ANSI 解码时踩到同类坑（见 Get-ServeLogLines 的说明）。
+    $raw = Get-Content $PidFile -Raw -Encoding UTF8 -ErrorAction SilentlyContinue
     if (-not $raw) { return 0 }
     $parsed = 0
     if ([int]::TryParse($raw.Trim(), [ref]$parsed)) { return $parsed }
@@ -148,10 +150,20 @@ function Test-PortReachable {
 }
 
 function Get-ServeLogLines {
-    <# 读 serve.log 的全部行；文件不存在或读不出来就返回空数组。 #>
+    <#
+      读 serve.log 的全部行；文件不存在或读不出来就返回空数组。
+
+      **必须显式 -Encoding UTF8**：serve.log 是 Go 写的 UTF-8 无 BOM，而
+      Windows PowerShell 5.1 的 Get-Content 默认按系统 ANSI(GBK) 解码 →
+      「监听 :4318」「收到信号 terminated」这些中文全部变乱码 →
+      下面的 `-like` 匹配全部落空。
+      后果不是"报红"，是**报绿**：阶段 2 的「关窗口没有触发 SIGTERM」断言
+      会恒真，daemon 真被误杀了也看不出来（恒绿比误报红危险得多）。
+      PS 5.1 / 7+ 的 -Encoding UTF8 语义一致（按 UTF-8 读），两边都对。
+    #>
     if (-not (Test-Path $LogFile)) { return @() }
     try {
-        return @(Get-Content $LogFile -ErrorAction SilentlyContinue)
+        return @(Get-Content $LogFile -Encoding UTF8 -ErrorAction SilentlyContinue)
     } catch {
         return @()
     }
@@ -207,8 +219,10 @@ function Invoke-Phase2 {
         $cp.Time, $cp.DaemonPid, $cp.LogLines)
 
     # 1. daemon 还在吗
-    Assert-That 'daemon 进程仍然存活' (Test-ProcessAlive -TargetPid $cp.DaemonPid) `
-        ("pid={0} 仍在进程表里" -f $cp.DaemonPid)
+    $alive = Test-ProcessAlive -TargetPid $cp.DaemonPid
+    Assert-That 'daemon 进程仍然存活' $alive `
+        $(if ($alive) { "pid={0} 仍在进程表里" -f $cp.DaemonPid }
+          else { "pid={0} 已从进程表里消失 —— 它跟着控制台一起死了" -f $cp.DaemonPid })
 
     # 2. 端口还在服务吗
     Assert-That 'daemon 仍在服务 :4318' (Test-PortReachable) `
