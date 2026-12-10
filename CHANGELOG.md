@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fix
+- **Windows 上 daemon 脱离终端控制台**：关终端不再误杀 daemon，`exit` 之后窗口也能正常关
+  - **症状（两个一起来）**：Windows 上 daemon 继承了启动它的控制台 → ① shell `exit` 之后**窗口不关**（Windows 控制台要等所有附着进程都退出才关）→ 用户以为程序卡死，只能强杀；② 用户强行关窗口 → conhost 向所有附着进程发 `CTRL_CLOSE_EVENT` → Go 运行时映射成 SIGTERM → **daemon 被"误杀"**（遥测采集断、额度刷新停、看板 `:4318` 不可达）。用户只是关了个终端
+  - **日志里那条 `terminated` 就是 SIGTERM**：Windows 上 `syscall.SIGTERM` 的名字就叫 `terminated`（`syscall/types_windows.go`）；Go 把 `CTRL_CLOSE_EVENT` / `CTRL_LOGOFF_EVENT` / `CTRL_SHUTDOWN_EVENT` 三个控制台事件映射成 SIGTERM（`runtime/os_windows.go` 的 `ctrlHandler`）。而 Windows 上 SIGTERM 的**唯一**来源就是控制台事件 —— `os.Process.Signal(SIGTERM)` 直接返回 `EWINDOWS`，`ccl serve --stop` 走的 `TerminateProcess` 不可捕获 → 那条路径**不会**打出"收到信号"这行日志
+  - **改法**：fork daemon 时加 `DETACHED_PROCESS`（+ `CREATE_NEW_PROCESS_GROUP`）→ 子进程不继承父控制台，收不到任何控制台事件
+    - **不是 `CREATE_NEW_PROCESS_GROUP` 就够了**：它只挡 Ctrl+C，挡不住 `CTRL_CLOSE_EVENT`（后者发给所有附着进程，不管进程组）—— 单用它两个症状一个都修不了
+    - **日志不受影响**：stdout/stderr 走的是文件句柄，`STARTF_USESTDHANDLES` 与控制台附着是两件独立的事
+    - **Unix 行为一字未改**（`Setpgid=true` 本来就对）。Windows 上 daemon 因此不再收到 SIGTERM → `ccl serve --stop` 仍是硬杀（与今天一样；今天那个"优雅退出"其实是被误杀顺带触发的巧合，不是设计）
+
+### Tests
+- `cmd/cc-launcher/probe_windows_test.go`（Windows-only）：钉住 `CreationFlags` 含 `DETACHED_PROCESS` + `CREATE_NEW_PROCESS_GROUP`、`HideWindow` 为真 —— 这个 bug 不报错不崩溃、只是"东西悄悄没了"，光靠注释钉不住
+- `bin/verify-windows-daemon-detach.ps1`：Windows 上验证 daemon 已脱离控制台
+  - 阶段 1：用 `GetConsoleProcessList` 断言 daemon 的 PID **不在**启动它的控制台的进程列表里（决定性断言），顺带断言日志仍落盘
+  - 阶段 2：关掉终端窗口后跑 —— 断言 daemon 仍存活 + `:4318` 仍在服务 + `serve.log` 没有新增「收到信号 terminated」
+
+### OpenSpec
+- `windows-daemon-detach`：Windows 上 daemon 脱离启动它的控制台（`DETACHED_PROCESS`）
+
 ## [1.0.0] - 2026-12-10 — 用量数据可导出 CSV（按桶 / 按会话两个粒度）
 
 ### Features
