@@ -37,6 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - `web-usage-export-csv`：web 控制台用量数据的 CSV 导出（按桶 / 按会话两个粒度 + 忽略「模型未知且用量 0」的会话）
 - `web-usage-export-hourly-bucket`：按桶导出改成一律**小时桶**（屏幕的趋势图不动）
 - `web-usage-export-bucket-order`：按桶导出的**时间倒排** + **空桶跳过**
+- `web-usage-export-decoupled`：导出的契约不再拿**页面展示**当基准 —— 数据层面的表述全改成绝对表述（「这个窗口的日聚合」「这个窗口的每个会话，倒序」）。**导出行为一字不改**，只是以后不会有人照着 spec 去「把导出的展示跟页面对齐」
 
 ## [0.29.3] - 2026-12-09 — 用量趋势图小时轴全量刻度
 

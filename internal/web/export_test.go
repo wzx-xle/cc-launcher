@@ -6,10 +6,13 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"cc-launcher/internal/stats"
 
 	_ "modernc.org/sqlite"
 )
@@ -130,26 +133,32 @@ func TestExport_SessionCarriesSessionID(t *testing.T) {
 // 与屏幕一致（口径的地基）
 // ---------------------------------------------------------------------------
 
-// TestExport_BucketParityWithStats 断言**导出的小时桶按天聚合后 == /api/stats 的日桶**。
+// TestExport_BucketTotalsMatchDailyAggregation 断言**导出的小时桶按天聚合
+// == 同一窗口的日聚合**。
 //
-// 导出的粒度比屏幕细（小时 vs 日），所以「逐行相等」不可能成立 —— 真正要保证
-// 的是「同一段区间、同一批数据」：把导出的 168 个小时桶按本地日分组求和，
-// 必须与屏幕趋势图上的 7 个日桶**逐项相等**（design D3）。
-func TestExport_BucketParityWithStats(t *testing.T) {
+// 这是对**导出自己的算术**的兜底：导出走的是「逐日分片」（一次跨天查询太慢），
+// 这条路径没有第二个消费者 —— 分片漏掉某个小时、算错数，只有导出自己知道。
+//
+// **基准是同一份数据的日聚合，不是页面的展示**：导出与页面是两种东西，
+// 顺序与留哪些行各由各自的需求定，只有「数不能算错」这一条要守。
+func TestExport_BucketTotalsMatchDailyAggregation(t *testing.T) {
 	ts, srv, _ := newTestServer(t)
 	client := authedClient(t, ts, srv)
 
-	statsData := fetchStats(t, client, ts.URL+"/api/stats?window=7d")
 	bucketCSV := exportCSV(t, client, ts.URL+"/api/stats/export?by=bucket&window=7d")
 
-	// 行数：跳过空桶后 ≤ 24 × 天数
-	maxRows := 24 * len(statsData.Buckets)
-	if len(bucketCSV.rows) > maxRows {
-		t.Fatalf("导出的桶数 %d 不该超过 24 × %d 天 = %d",
-			len(bucketCSV.rows), len(statsData.Buckets), maxRows)
+	// 基准：同一窗口的日聚合（直接问 stats 包，不经过页面）
+	sw, err := srv.parseStatsWindow(url.Values{"window": {"7d"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	daily, err := stats.QueryBucketSummaryRange(srv.opts.DBPath, "day",
+		sw.since.UnixMilli(), sw.until.UnixMilli(), sw.query.Clock, sw.query.Filter())
+	if err != nil {
+		t.Fatal(err)
 	}
 
-	// 按本地日聚合
+	// 导出的小时桶按本地日聚合
 	type agg struct {
 		sessions, input, output, cacheCreation, cacheRead int64
 	}
@@ -167,27 +176,22 @@ func TestExport_BucketParityWithStats(t *testing.T) {
 		a.cacheCreation += mustInt(t, row[4])
 		a.cacheRead += mustInt(t, row[5])
 	}
-	// 导出的天数可以比 /api/stats 的日桶少 —— 整天没有用量的日子，
-	// 它的桶全是空的 → 跳过（下面逐条核对时会对上）。
-	if len(byDay) > len(statsData.Buckets) {
-		t.Fatalf("导出的小时桶聚成 %d 天, 比 /api/stats 的 %d 个日桶还多", len(byDay), len(statsData.Buckets))
-	}
-	for _, b := range statsData.Buckets {
-		a, ok := byDay[b.BucketISO]
+	for _, d := range daily {
+		a, ok := byDay[d.BucketISO]
 		if !ok {
-			// 这一天整个没有用量 → 导出里没有它是对的（空桶跳过）
-			if b.Input != 0 || b.Output != 0 || b.CacheCreation != 0 || b.CacheRead != 0 {
-				t.Fatalf("%s 这一天有用量，却没出现在导出里", b.BucketISO)
+			// 这一整天没有用量 → 导出里没有它是对的（空桶跳过）
+			if d.TotalTokens() != 0 {
+				t.Fatalf("%s 这一天有用量（%d 词元），却没出现在导出里", d.BucketISO, d.TotalTokens())
 			}
 			continue
 		}
-		if a.sessions != b.Sessions {
-			t.Fatalf("%s 的会话数: 导出聚合 %d ≠ /api/stats %d", b.BucketISO, a.sessions, b.Sessions)
+		if a.sessions != d.Sessions {
+			t.Fatalf("%s 的会话数: 导出聚合 %d ≠ 日聚合 %d", d.BucketISO, a.sessions, d.Sessions)
 		}
-		if a.input != b.Input || a.output != b.Output ||
-			a.cacheCreation != b.CacheCreation || a.cacheRead != b.CacheRead {
-			t.Fatalf("%s 的词元: 导出聚合 %+v ≠ /api/stats (输入 %d / 输出 %d / 缓存写 %d / 缓存读 %d)",
-				b.BucketISO, a, b.Input, b.Output, b.CacheCreation, b.CacheRead)
+		if a.input != d.InputTokens || a.output != d.OutputTokens ||
+			a.cacheCreation != d.CacheCreate || a.cacheRead != d.CacheRead {
+			t.Fatalf("%s 的词元: 导出聚合 %+v ≠ 日聚合 (输入 %d / 输出 %d / 缓存写 %d / 缓存读 %d)",
+				d.BucketISO, a, d.InputTokens, d.OutputTokens, d.CacheCreate, d.CacheRead)
 		}
 	}
 }
