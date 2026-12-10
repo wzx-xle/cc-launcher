@@ -633,13 +633,13 @@ The endpoint's response MUST NOT change: the `buckets` array, the bucket labels 
 
 The daemon MUST expose `GET /api/stats/export`, which MUST return the usage data of the requested window and filters as a CSV file.
 
-The endpoint MUST accept the same window and filter parameters as `GET /api/stats` — `window`, `from`, `to`, `project`, `provider` — and MUST resolve them exactly as that endpoint does, so that an export covers exactly the data the dashboard shows for that window. The endpoint MUST NOT accept a `group` parameter: the granularity of the export is stated by `by`.
+The endpoint MUST accept the same window and filter parameters as `GET /api/stats` — `window`, `from`, `to`, `project`, `provider` — and MUST resolve them exactly as that endpoint does, so that an export covers exactly the data of that window. The endpoint MUST NOT accept a `group` parameter: the granularity of the export is stated by `by`.
 
 The endpoint MUST accept a `by` parameter whose value is `bucket` or `session`, and MUST reject any other value — a missing one included — with `400`.
 
-`by=bucket` MUST return one row per hour of the window that carries usage, in reverse chronological order — the most recent hour first. An hour whose input, output, cache creation and cache read counts are all zero MUST NOT have a row: the file is a table of usage, and a row of zeros carries no information. The hourly rows of the export, aggregated by their local day, MUST carry the same totals as the daily buckets the dashboard's trend chart renders for that window.
+`by=bucket` MUST return one row per hour of the window that carries usage, in reverse chronological order — the most recent hour first. An hour whose input, output, cache creation and cache read counts are all zero MUST NOT have a row: the file is a table of usage, and a row of zeros carries no information. The hourly rows of the export, aggregated by their local day, MUST carry the same totals as the daily aggregation of the same window.
 
-`by=session` MUST return one row per session of the window: the same sessions the dashboard's session table renders, in the same order.
+`by=session` MUST return one row per session of the window: every session of that window, in reverse chronological order — the most recent session first.
 
 The response MUST carry the content type `text/csv; charset=utf-8` and a `Content-Disposition` header naming the file, and the file name MUST carry the calendar days the window covers.
 
@@ -667,9 +667,9 @@ The dashboard MUST offer the export as two buttons at the head of its session ta
 - **WHEN** a client requests `GET /api/stats/export?by=bucket&window=7d` and the file carries more than one row
 - **THEN** the time of each row is earlier than or equal to the time of the row above it
 
-#### Scenario: the hourly rows aggregate into the daily buckets of the chart
+#### Scenario: the hourly rows aggregate into the window's daily totals
 - **WHEN** a client requests `GET /api/stats/export?by=bucket&window=7d` and groups the file's rows by their local day
-- **THEN** each day the file carries totals equal to the totals the dashboard's trend chart shows for that day, and a day the file does not carry is a day without usage
+- **THEN** each day the file carries totals equal to the daily totals of the same window, and a day the file does not carry is a day without usage
 
 #### Scenario: the session export carries the session identifier
 - **WHEN** a client requests `GET /api/stats/export?by=session&window=7d`
