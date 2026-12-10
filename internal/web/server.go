@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -172,6 +173,8 @@ func (s *Server) Mount(mux *http.ServeMux) {
 	mux.Handle("/ui", s.protect(http.HandlerFunc(s.handleUI), false))
 	mux.Handle("/ui/", s.protect(http.HandlerFunc(s.handleAsset), false))
 	mux.Handle("/api/stats", s.protect(http.HandlerFunc(s.handleAPIStats), true))
+	// 导出：与 /api/stats 同口径的 CSV 下载（窗口与筛选走同一份解析）。
+	mux.Handle("GET /api/stats/export", s.protect(http.HandlerFunc(s.handleAPIStatsExport), true))
 
 	mux.Handle("GET /api/providers", s.protect(http.HandlerFunc(s.handleAPIProviders), true))
 	mux.Handle("GET /api/providers/{name}", s.protect(http.HandlerFunc(s.handleAPIProvider), true))
@@ -484,6 +487,54 @@ func parseGroup(v string) (string, bool) {
 	return "", false
 }
 
+// statsWindow 是 /api/stats 与 /api/stats/export 共用的窗口解析结果。
+type statsWindow struct {
+	spec  windowSpec  // 窗口规格（label / from / to）
+	since time.Time   // 区间下界（含）
+	until time.Time   // 区间上界（**不含**）
+	kind  string      // 桶粒度："hour" / "day"
+	query stats.Query // 已填好窗口 + 筛选的查询
+}
+
+// parseStatsWindow 解析窗口与筛选参数，产出共用的查询对象。
+//
+// **/api/stats 与 /api/stats/export 必须走这一个函数**：窗口是相对的还是
+// 绝对的、custom 的 to 含不含端点、保留期边界怎么拒 —— 这些规则只在这里写
+// 一次。导出与屏幕的数字一旦对不上，十有八九是解析出了两套（design D2）。
+func (s *Server) parseStatsWindow(q url.Values) (*statsWindow, error) {
+	spec, ok := parseWindow(q.Get("window"))
+	if !ok {
+		return nil, fmt.Errorf("unknown window: %s", q.Get("window"))
+	}
+	// from / to 只在 custom 下有意义，其它窗口一律忽略（spec 明写 MUST be ignored）。
+	if spec.label == "custom" {
+		spec.from, spec.to = q.Get("from"), q.Get("to")
+	}
+	since, until, kind, err := resolveWindow(spec, s.now())
+	if err != nil {
+		return nil, err
+	}
+	return &statsWindow{
+		spec:  spec,
+		since: since,
+		until: until,
+		kind:  kind,
+		// 显式区间三元组写进 Query（不再走 Buckets 路径）：main / 占比 / 会话计数
+		// 四次查询**共用同一窗口**，否则数字对不上。
+		query: stats.Query{
+			Project:    q.Get("project"),
+			Provider:   q.Get("provider"),
+			Model:      q.Get("model"),
+			Since:      since,
+			Until:      until,
+			BucketKind: kind,
+			// 时钟与 resolveWindow 用同一个 now —— 否则"窗口的今天"按 s.now() 算、
+			// 桶骨架的 isCurrent 按 time.Now() 算，两者在跨午夜/测试注入时会错位。
+			Clock: s.opts.Now,
+		},
+	}, nil
+}
+
 // handleAPIStats 处理 GET /api/stats。
 func (s *Server) handleAPIStats(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
@@ -492,9 +543,10 @@ func (s *Server) handleAPIStats(w http.ResponseWriter, r *http.Request) {
 	}
 	q := r.URL.Query()
 
-	win, ok := parseWindow(q.Get("window"))
-	if !ok {
-		writeJSONError(w, http.StatusBadRequest, "unknown window: "+q.Get("window"))
+	// 窗口先解析、group 后解析：两个都非法时先报窗口（与既有行为一致）。
+	sw, err := s.parseStatsWindow(q)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	group, ok := parseGroup(q.Get("group"))
@@ -503,29 +555,7 @@ func (s *Server) handleAPIStats(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// from / to 只在 custom 下有意义，其它窗口一律忽略（spec 明写 MUST be ignored）。
-	if win.label == "custom" {
-		win.from, win.to = q.Get("from"), q.Get("to")
-	}
-	since, until, kind, err := resolveWindow(win, s.now())
-	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-
-	// 显式区间三元组写进 Query（不再走 Buckets 路径）：main / 占比 / 会话计数
-	// 四次查询**共用同一窗口**，否则数字对不上。
-	filter := stats.Query{
-		Project:    q.Get("project"),
-		Provider:   q.Get("provider"),
-		Model:      q.Get("model"),
-		Since:      since,
-		Until:      until,
-		BucketKind: kind,
-		// 时钟与 resolveWindow 用同一个 now —— 否则"窗口的今天"按 s.now() 算、
-		// 桶骨架的 isCurrent 按 time.Now() 算，两者在跨午夜/测试注入时会错位。
-		Clock: s.opts.Now,
-	}
+	filter := sw.query
 
 	// 主查询：用户选的 group + 桶聚合
 	main := filter
@@ -632,12 +662,12 @@ func (s *Server) handleAPIStats(w http.ResponseWriter, r *http.Request) {
 	// 为什么要有这个：30d 窗口的慢查询曾经查不出慢在哪 —— 只能看到"整个请求
 	// 2.5 秒"，分不清是明细、占比、桶聚合还是开库慢。分段打点让下一次再看
 	// 慢请求时能直接读出是哪一段。
-	logStatsPhases(win.label, group, t0, t1, t2, t3, mainRes.Timings)
+	logStatsPhases(sw.spec.label, group, t0, t1, t2, t3, mainRes.Timings)
 
 	// 缓存占比：总量为零时是 **null**（比例无定义）—— 字段仍然在，
 	// 「无定义」是**展示层**的事（前端拿 total==0 决定显示占位符还是 0%）。
 	resp := apiResponse{
-		Window:      win.label,
+		Window:      sw.spec.label,
 		Since:       mainRes.Since,
 		GroupBy:     group,
 		GeneratedAt: s.now(),
@@ -650,7 +680,7 @@ func (s *Server) handleAPIStats(w http.ResponseWriter, r *http.Request) {
 			Sessions:      int(sessionCount),
 		},
 		Sessions:  toAPISessions(mainRes.Sessions),
-		Buckets:   toAPIBuckets(mainRes.BucketRows, kind),
+		Buckets:   toAPIBuckets(mainRes.BucketRows, sw.kind),
 		Projects:  sharesFrom(projectRows, "project", mainRes.Totals),
 		Providers: sharesFrom(providerRows, "provider", mainRes.Totals),
 		Models:    sharesFrom(modelRows, "model", mainRes.Totals),

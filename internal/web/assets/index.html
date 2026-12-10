@@ -128,7 +128,18 @@
         </section>
 
         <section class="card">
-          <h2>会话明细</h2>
+          <div class="card-head">
+            <h2>会话明细</h2>
+            <!-- 两个导出按钮：href 由 usage.js 在 render() 里写入（钉死当前生效的
+                 具体日期 → 导出的就是屏幕上这一屏）；初始**不带 href** → 没有
+                 数据时点不动（aria-disabled 让它看起来是灰的）。 -->
+            <span class="export-btns">
+              <a class="btn ghost" id="export-buckets"
+                 title="把用量导出成 CSV：每行一个**小时**（比上面的趋势图细 —— 趋势图 7 天是 7 根日柱，这里是 168 行）">按桶导出</a>
+              <a class="btn ghost" id="export-sessions"
+                 title="把会话明细导出成 CSV（每行一个会话；模型未知且用量为 0 的会话不导出）">按会话导出</a>
+            </span>
+          </div>
           <div class="table-wrap" id="sessions"></div>
         </section>
       </section>

@@ -254,6 +254,55 @@
     return p.toString();
   }
 
+  /* 导出链接的查询串：**钉死具体日期**，不发 window=7d 这种相对窗口。
+   *
+   * 相对窗口是**按请求时刻**解析的 —— 页面 23:59 打开、00:01 点导出，区间
+   * 整个平移一天，**屏幕上的数字和文件里的数字对不上**。custom 的 from/to
+   * 是绝对日期，两边必然一致；同一个链接也永远出同一份文件（可复现、可脚本化）。
+   */
+  function buildExportQuery() {
+    var p = new URLSearchParams();
+    p.set('window', 'custom');
+    p.set('from', state.from);
+    p.set('to', state.to);
+    if (state.project) { p.set('project', state.project); }
+    if (state.provider) { p.set('provider', state.provider); }
+    if (state.model) { p.set('model', state.model); }
+    return p.toString();
+  }
+
+  /* updateExportLinks 刷新两个导出按钮的 href。
+   *
+   * **在 render() 里写，不在点击时现算**：用户改完筛选、新响应还没回来就点
+   * 导出的话，现算的 href 已经是新筛选，而屏幕还是旧的那一屏 → 导出的数字
+   * 和屏幕对不上。render() 是"这一屏数据落地"的时刻，在这里写 href，链接
+   * 就一定对应**屏幕上正在显示的那一屏**。
+   *
+   * 没有数据时**摘掉 href**（`<a>` 没有 href 就不是链接，点不动），并用
+   * aria-disabled 让它看起来是灰的。
+   *
+   * 判据是**那个数组是不是空的**，不是"有没有用量"：桶的骨架永远是满的
+   * （筛到没数据时是 7 个零桶，与趋势的「表格视图」逐行一致）→ 按桶导出
+   * 照样可用，导出的就是那张零值表；会话数组空了 → 按会话导出置灰。
+   */
+  function updateExportLinks(data) {
+    var q = buildExportQuery();
+    var links = [
+      { el: $('export-buckets'), by: 'bucket', rows: (data.buckets || []).length },
+      { el: $('export-sessions'), by: 'session', rows: (data.sessions || []).length }
+    ];
+    links.forEach(function (l) {
+      if (!l.el) { return; }
+      if (l.rows > 0) {
+        l.el.href = '/api/stats/export?by=' + l.by + '&' + q;
+        l.el.removeAttribute('aria-disabled');
+      } else {
+        l.el.removeAttribute('href');
+        l.el.setAttribute('aria-disabled', 'true');
+      }
+    });
+  }
+
   /* ------------------------------------------------------------------ */
   /* 日历弹层                                                             */
   /* ------------------------------------------------------------------ */
@@ -586,6 +635,7 @@
     renderShare('share-provider', data.providers);
     renderShare('share-model', data.models);
     renderSessions(data);
+    updateExportLinks(data);
     /* 更新时间藏进「刷新」按钮的 title：悬停可见，不占版面。
      * 没有数据时不留空 title —— 空属性会让浏览器弹一个空白提示框。 */
     var refreshBtn = $('refresh');

@@ -441,6 +441,26 @@ html, body {
   font-size: 12px;
 }
 
+/* `<a>` 当按钮用（导出链接）：`<button>` 默认 inline-block、`<a>` 是 inline ——
+ * 行内元素的上下 padding 不撑行高，两个按钮会挤在一行贴死；下划线也得去掉。 */
+a.btn {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+}
+/* 导不出东西时（窗口内没有数据）：摘掉 href 让它点不动，再灰掉。 */
+a.btn[aria-disabled="true"] {
+  opacity: .5;
+  cursor: not-allowed;
+  pointer-events: none;
+}
+
+/* 会话明细卡右上角的两个导出按钮 */
+.export-btns {
+  display: inline-flex;
+  gap: 8px;
+}
+
 /* ---------- KPI 卡片 ---------- */
 
 .kpis {

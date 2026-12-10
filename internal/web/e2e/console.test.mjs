@@ -355,6 +355,103 @@ test('用量视图：所有按钮点一遍都不报错', async () => {
   assertNoErrors('用量视图筛选');
 });
 
+/* 导出：两个按钮都要能下到**真的 CSV 文件**。
+ *
+ * Go 侧单测验得到 CSV 的内容，验不到"点了按钮会不会真的下到文件"——
+ * 那是浏览器的事（href 拼错、Content-Disposition 没生效、页面报错，
+ * 都不会让 Go 的测试变红）。 */
+test('用量视图：按桶 / 按会话两个导出按钮都能下到 CSV', async () => {
+  resetErrors();
+  await gotoView('usage');
+
+  const cases = [
+    { sel: '#export-buckets', by: 'bucket', kind: 'buckets' },
+    { sel: '#export-sessions', by: 'session', kind: 'sessions' },
+  ];
+  for (const c of cases) {
+    const link = page.locator(c.sel);
+    assert.equal(await link.count(), 1, '会话明细卡上应有导出按钮 ' + c.sel);
+
+    const href = await link.getAttribute('href');
+    assert.ok(href && href.indexOf('/api/stats/export?by=' + c.by) >= 0,
+      c.sel + ' 的 href 应指向导出接口，实际：' + href);
+    /* 链接要**钉死具体日期**：相对窗口是按请求时刻解析的，页面开着跨过午夜
+     * 再点导出，区间会整个平移 —— 屏幕上的数字和文件里的对不上。 */
+    assert.ok(href.indexOf('window=custom') >= 0, c.sel + ' 的链接应钉死日期：' + href);
+    assert.ok(/from=\d{4}-\d{2}-\d{2}/.test(href) && /to=\d{4}-\d{2}-\d{2}/.test(href),
+      c.sel + ' 的链接应带 from/to：' + href);
+
+    const [download] = await Promise.all([
+      page.waitForEvent('download'),
+      link.click(),
+    ]);
+    const p = await download.path();
+    assert.ok(p, c.sel + ' 没下到文件');
+    const buf = fs.readFileSync(p);
+
+    /* BOM：Excel 靠它认出 UTF-8（没有它，中文表头在 Windows Excel 里是乱码） */
+    assert.equal(buf.slice(0, 3).toString('hex'), 'efbbbf',
+      c.sel + ' 的文件应以 UTF-8 BOM 开头');
+
+    const lines = buf.slice(3).toString('utf8').split('\r\n').filter((l) => l.length > 0);
+    assert.ok(lines.length >= 2, c.sel + ' 的文件至少要有表头 + 一行数据，实际 ' + lines.length + ' 行');
+    assert.ok(/会话数|会话ID/.test(lines[0]),
+      c.sel + ' 的表头应是中文列名，实际：' + lines[0]);
+
+    /* 按桶导出是**小时**粒度：行数 = 24 × 窗口天数，每行的时间形如
+     * "YYYY-MM-DDTHH:00"（比屏幕趋势图的日柱细）。
+     *
+     * **天数不能写死**：前面的用例「所有按钮点一遍」会把预设挨个点一遍，
+     * 窗口可能已经是 30 天了 —— 所以从链接里钉死的 from/to 算。 */
+    if (c.by === 'bucket') {
+      const fm = /from=(\d{4}-\d{2}-\d{2})/.exec(href);
+      const tm = /to=(\d{4}-\d{2}-\d{2})/.exec(href);
+      assert.ok(fm && tm, '链接里应有 from/to：' + href);
+      const from = new Date(fm[1] + 'T00:00:00');
+      const to = new Date(tm[1] + 'T00:00:00');
+      const days = Math.round((to - from) / 86400000) + 1;
+      assert.equal(lines.length - 1, days * 24,
+        '按小时导出应是 24 × ' + days + ' = ' + (days * 24) + ' 行，实际 ' + (lines.length - 1) + ' 行');
+      for (const l of lines.slice(1)) {
+        assert.ok(/^\d{4}-\d{2}-\d{2}T\d{2}:00,/.test(l),
+          '时间列应是小时粒度（YYYY-MM-DDTHH:00），实际：' + l);
+      }
+    }
+
+    const name = download.suggestedFilename();
+    assert.ok(new RegExp('^ccl-usage-' + c.kind + '-\\d{8}-\\d{8}\\.csv$').test(name),
+      '文件名应带区间与粒度，实际：' + name);
+  }
+  assertNoErrors('导出按钮');
+});
+
+/* 视图里没有行时，导出按钮必须**置灰**（摘掉 href → 点不动）。
+ *
+ * 判据是"那个数组是不是空的"，不是"有没有用量"：桶的骨架永远是满的
+ * （筛到没数据时是 7 个零桶，与趋势的「表格视图」逐行一致）→ 按桶导出
+ * 照样可用；会话数组空了 → 按会话导出置灰。 */
+test('用量视图：筛到没数据时，按会话导出按钮置灰', async () => {
+  resetErrors();
+  await gotoView('usage');
+
+  await page.fill('#f-provider', 'no-such-provider');
+  await page.waitForTimeout(900);
+
+  const sessions = page.locator('#export-sessions');
+  assert.equal(await sessions.getAttribute('aria-disabled'), 'true',
+    '没有会话时按会话导出应置灰');
+  assert.equal(await sessions.getAttribute('href'), null,
+    '置灰时不该还有 href（否则点得动）');
+
+  /* 恢复 */
+  await page.fill('#f-provider', '');
+  await page.waitForTimeout(900);
+  assert.equal(await sessions.getAttribute('aria-disabled'), null,
+    '有数据后按钮该恢复可用');
+  assert.ok(await sessions.getAttribute('href'), '恢复后该有 href');
+  assertNoErrors('导出按钮置灰');
+});
+
 test('用量视图：筛选框的清空按钮能清掉筛选', async () => {
   resetErrors();
   await gotoView('usage');
