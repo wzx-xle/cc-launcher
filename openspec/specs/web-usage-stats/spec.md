@@ -637,7 +637,7 @@ The endpoint MUST accept the same window and filter parameters as `GET /api/stat
 
 The endpoint MUST accept a `by` parameter whose value is `bucket` or `session`, and MUST reject any other value — a missing one included — with `400`.
 
-`by=bucket` MUST return one row per hour of the window: every local hour the window covers, in chronological order, with the token counts of that hour. An hour with no usage MUST still have a row carrying zero counts, so that the number of rows is the number of hours in the window and an hour without usage can be told from an hour that is missing. The hourly rows of the export, aggregated by their local day, MUST carry the same totals as the daily buckets the dashboard's trend chart renders for that window.
+`by=bucket` MUST return one row per hour of the window that carries usage, in reverse chronological order — the most recent hour first. An hour whose input, output, cache creation and cache read counts are all zero MUST NOT have a row: the file is a table of usage, and a row of zeros carries no information. The hourly rows of the export, aggregated by their local day, MUST carry the same totals as the daily buckets the dashboard's trend chart renders for that window.
 
 `by=session` MUST return one row per session of the window: the same sessions the dashboard's session table renders, in the same order.
 
@@ -655,17 +655,21 @@ The session rows MUST NOT carry a session whose model is empty and whose total t
 
 The dashboard MUST offer the export as two buttons at the head of its session table — one exporting by bucket, one exporting by session. Each button's link MUST state the window as the concrete calendar days the dashboard is currently showing, so that the export covers exactly the range on screen even when the dashboard is left open across midnight, and so that the same link yields the same file every time. A button MUST be disabled while the view it exports holds no rows.
 
-#### Scenario: the bucket export carries one row per hour of the window
+#### Scenario: the bucket export carries one row per hour that has usage
 - **WHEN** a client requests `GET /api/stats/export?by=bucket&window=7d`
-- **THEN** the file carries a header row and one hundred and sixty-eight rows, one per hour of the seven days the window covers
+- **THEN** the file carries a header row and one row for each hour of the seven days the window covers that carries usage, and no row for an hour without usage
 
-#### Scenario: an hour without usage still has a row
+#### Scenario: an hour without usage has no row
 - **WHEN** a client requests `GET /api/stats/export?by=bucket&window=7d` and one of the window's hours carries no tokens at all
-- **THEN** that hour has a row, and its token counts are zero
+- **THEN** that hour has no row in the file
+
+#### Scenario: the bucket export lists the most recent hour first
+- **WHEN** a client requests `GET /api/stats/export?by=bucket&window=7d` and the file carries more than one row
+- **THEN** the time of each row is earlier than or equal to the time of the row above it
 
 #### Scenario: the hourly rows aggregate into the daily buckets of the chart
 - **WHEN** a client requests `GET /api/stats/export?by=bucket&window=7d` and groups the file's rows by their local day
-- **THEN** each day's totals equal the totals the dashboard's trend chart shows for that day
+- **THEN** each day the file carries totals equal to the totals the dashboard's trend chart shows for that day, and a day the file does not carry is a day without usage
 
 #### Scenario: the session export carries the session identifier
 - **WHEN** a client requests `GET /api/stats/export?by=session&window=7d`
