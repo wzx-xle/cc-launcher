@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-10 — Windows 上关终端不再误杀 daemon
+
 ### Fix
 - **Windows 上 daemon 脱离终端控制台**：关终端不再误杀 daemon，`exit` 之后窗口也能正常关
   - **症状（两个一起来）**：Windows 上 daemon 继承了启动它的控制台 → ① shell `exit` 之后**窗口不关**（Windows 控制台要等所有附着进程都退出才关）→ 用户以为程序卡死，只能强杀；② 用户强行关窗口 → conhost 向所有附着进程发 `CTRL_CLOSE_EVENT` → Go 运行时映射成 SIGTERM → **daemon 被"误杀"**（遥测采集断、额度刷新停、看板 `:4318` 不可达）。用户只是关了个终端
