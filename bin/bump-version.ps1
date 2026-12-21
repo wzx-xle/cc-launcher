@@ -14,7 +14,7 @@
 #
 # 与 bin/bump-version.sh 语义对齐——两边 CLI 一致。
 # 版本号唯一源是 git tag——bump 后人工跑；归档 ≠ bump。
-# bump 类型推断不放在脚本里——slash command .claude/commands/bump-version.md 让 Claude
+# bump 类型推断不放在脚本里——bump-version skill（全局 ~/.claude/skills/bump-version）让 Claude
 # 自己读 commits 推断，脚本负责打 tag（默认）+ 可选 push（--push）。
 # 保守默认（2026-09-30 改）：脚本不主动 push——push 由人显式 --push 决定。
 param(
@@ -167,8 +167,6 @@ function Invoke-Bump {
         Write-Host "✓ 已打本地 tag $newTag（未推送）" -ForegroundColor Green
         Write-Host "  推送:"
         Write-Host "    git push origin $currentBranch $newTag"
-        Write-Host "    或（git ≥1.8.3，自动推 commits + 关联 tag）："
-        Write-Host "    git push origin $currentBranch --follow-tags"
     }
 }
 

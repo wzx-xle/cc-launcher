@@ -16,10 +16,11 @@
 # 设计:
 #   - 版本号唯一源是 git tag——不维护内部 version 文件
 #   - bump 由 archive 完成后人工触发；归档 ≠ bump
-#   - bump 类型推断不放在脚本里（slash command .claude/commands/bump-version.md 让 Claude
+#   - bump 类型推断不放在脚本里（bump-version skill（全局 ~/.claude/skills/bump-version）让 Claude
 #     自己读 commits 推断）+ 脚本负责打 tag（默认）+ 可选 push（--push）
 #   - **保守默认**（2026-09-30 改）：脚本不主动 push——push 是对外行为，由人显式决定；
-#     默认只本地打 tag + 打印推送命令（git push origin <branch> <tag> 或 --follow-tags）。
+#     默认只本地打 tag + 打印推送命令（git push origin <branch> <tag>）。
+#     不要用 --follow-tags：打的是 lightweight tag，--follow-tags 只推 annotated tag，会静默跳过。
 #     --push 显式 opt-in 时跑 atomic push：commits → tag → tag 失败 rollback
 #   - pre-release (v0.1.0-rc1) 当前不支持——v0.x 阶段默认 stable
 set -eu
@@ -161,8 +162,6 @@ do_bump() {
         echo "✓ 已打本地 tag $new_tag（未推送）"
         echo "  推送:"
         echo "    git push origin $branch $new_tag"
-        echo "    或（git ≥1.8.3，自动推 commits + 关联 tag）："
-        echo "    git push origin $branch --follow-tags"
     fi
 }
 

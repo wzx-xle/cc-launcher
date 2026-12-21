@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Refactor
+- `/bump-version` 技能全局化（`~/.claude/skills/bump-version/`），其他项目也能用
+  - 移除项目内 `.claude/commands/bump-version.md`（同名会覆盖全局技能）；cc-launcher 专属的 Release Tag 流程仍留在 `CLAUDE.md`
+  - 全局技能优先调用项目自带的 `bin/bump-version.sh`，没有则用技能自带脚本
+  - 去掉 `--follow-tags` 推送建议（lightweight tag 推不上去，会静默跳过），统一 `git push origin <branch> <tag>`
+  - `bin/bump-version.sh` / `bin/bump-version.ps1` 的推送提示同步去掉 `--follow-tags`
+
 ### Tests
 - `internal/release/psscript_test.go`：`.ps1` 的字节级约定守卫（BOM + CRLF）改成**自动发现**仓库里所有 `.ps1`，不再靠手写清单
   - 之前是手写的 `psScripts` 数组 —— **新增 .ps1 忘了登记，那两条守卫就完全不覆盖它**：`verify-windows-daemon-detach.ps1`（2026-12-10 加入）就漏登记过 → BOM 漏了、CRLF 漏了，一路绿灯到 Windows 实机才炸（PS 5.1 按 ANSI 解码中文 → 整份脚本语法错误，验证脚本连阶段 1 都进不去）
