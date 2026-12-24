@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.0.2] - 2026-12-24 — Windows 路径按原风格省略
+
 ### Refactor
 - `/bump-version` 技能全局化（`~/.claude/skills/bump-version/`），其他项目也能用
   - 移除项目内 `.claude/commands/bump-version.md`（同名会覆盖全局技能）；cc-launcher 专属的 Release Tag 流程仍留在 `CLAUDE.md`
