@@ -7,7 +7,7 @@
  *
  *   - 前端**不持有也不显示项目目录名** —— 只有服务端给的不透明项目 ID
  *     （目录名是编码后的绝对路径，含用户名，比脱敏后的 cwd 泄露更多）
- *   - cwd 是服务端脱敏过的 `~/...`，前端原样显示，不再处理
+ *   - cwd 是服务端脱敏过的 `~/...`；前端按路径风格从开头省略超长路径（左栏、右表「项目」列、筛选后的标题行共用 ellipsisPath / ellipsisPathToWidth），完整路径放 hover 提示
  *   - 删除一律**先进回收站**，不直接抹掉
  *   - 不可信数据只用 textContent（会话标题是 Claude Code 写的，可能含 HTML）
  *
@@ -150,7 +150,25 @@
     return Math.floor(day / 365) + '年前';
   }
 
-  /* ellipsisPath 把长路径缩成「.../尾部几段」。
+  /* pathSep 返回路径 p 的风格分隔符：含反斜杠 → Windows 风格 `\`，否则 `/`。
+   *
+   * Windows 的 cwd 是 `D:\a\b\c`：只按 `/` 切段会把它当成单段，省略完全失效。
+   * 省略后的展示保持原路径风格，不把 `\` 混成 `/`。
+   */
+  function pathSep(p) {
+    return p.indexOf('\\') >= 0 ? '\\' : '/';
+  }
+
+  /* splitPathSegs 把路径切成非空段，同时识别 `/` 与 `\`。
+   *
+   * 按分隔符逐段切开即可，去空段会折叠连续分隔符（如 UNC 前导 `\\`）。
+   * 盘符段（`D:`）不是空段，会原样保留。
+   */
+  function splitPathSegs(p) {
+    return p.split(/[\\/]+/).filter(function (s) { return s !== ''; });
+  }
+
+  /* ellipsisPath 把长路径缩成「...{sep}尾部几段」。
    *
    * **从开头省，不从尾巴省** —— 最后一个路径节点（项目名）是用户唯一认得出来
    * 的东西；前面的层级在侧栏里很快就挤没了。CSS 的 text-overflow 只能从尾巴
@@ -164,17 +182,18 @@
      * 最后一段（项目名）才是用户唯一认得出来的东西。 */
     max = max || 24;
     if (p.length <= max) { return p; }
-    var segs = p.split('/').filter(function (s) { return s !== ''; });
+    var sep = pathSep(p);
+    var segs = splitPathSegs(p);
     if (!segs.length) { return p; }
     var kept = [];
     for (var i = segs.length - 1; i >= 0; i--) {
-      var cand = kept.length ? segs[i] + '/' + kept.join('/') : segs[i];
-      /* 「.../」占 4 个字符 */
+      var cand = kept.length ? segs[i] + sep + kept.join(sep) : segs[i];
+      /* 「...」+ 分隔符占 4 个字符 */
       if (kept.length && cand.length + 4 > max) { break; }
       kept.unshift(segs[i]);
     }
     if (!kept.length) { kept = [segs[segs.length - 1]]; }
-    return '.../' + kept.join('/');
+    return '...' + sep + kept.join(sep);
   }
 
   /* measureCtx 量文本宽度的 canvas 上下文（**惰性创建**）。
@@ -231,16 +250,17 @@
   function ellipsisPathToWidth(p, maxPx, font) {
     if (!p || !maxPx || maxPx <= 0) { return ellipsisPath(p); }
     if (textWidth(p, font) <= maxPx) { return p; }
-    var segs = p.split('/').filter(function (s) { return s !== ''; });
+    var sep = pathSep(p);
+    var segs = splitPathSegs(p);
     if (!segs.length) { return p; }
     var kept = [];
     for (var i = segs.length - 1; i >= 0; i--) {
-      var cand = kept.length ? segs[i] + '/' + kept.join('/') : segs[i];
-      if (kept.length && textWidth('.../' + cand, font) > maxPx) { break; }
+      var cand = kept.length ? segs[i] + sep + kept.join(sep) : segs[i];
+      if (kept.length && textWidth('...' + sep + cand, font) > maxPx) { break; }
       kept.unshift(segs[i]);
     }
     if (!kept.length) { kept = [segs[segs.length - 1]]; }
-    return '.../' + kept.join('/');
+    return '...' + sep + kept.join(sep);
   }
 
   /* fmtWhen 格式化时间：**1 小时内**给相对时间，**超过 1 小时**给具体日期时间。
@@ -422,16 +442,23 @@
     var head = el('div', 'page-head');
     head.appendChild(el('h2', null, '会话'));
     var headSub = '';
+    var headPathTitle = '';
     if (state.projectFilter) {
       var proj = findProject(state.projectFilter);
       var projPath = proj ? (proj.cwd || '（无会话记录）') : '（未知目录）';
+      if (proj && proj.cwd) {
+        headPathTitle = proj.cwd;
+        projPath = ellipsisPath(proj.cwd, 60);
+      }
       headSub = projPath + ' · ' + shown.length + ' 个会话 · ' + fmtSize(totalSize(shown));
     } else if (state.projectsDirAvailable) {
       headSub = shown.length + ' 个会话 · ' + fmtSize(totalSize(shown));
     } else {
       headSub = '会话目录不可用';
     }
-    head.appendChild(el('span', 'sub', headSub));
+    var headSubSpan = el('span', 'sub', headSub);
+    if (headPathTitle) { headSubSpan.title = headPathTitle; }
+    head.appendChild(headSubSpan);
     host.appendChild(head);
 
     if (!state.projectsDirAvailable) {

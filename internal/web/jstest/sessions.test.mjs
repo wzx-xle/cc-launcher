@@ -122,6 +122,34 @@ test('ellipsisPath：长路径从**开头**省，保留最后一个路径节点'
   assert.ok(out.length < long.length, '省略后该更短');
 });
 
+test('ellipsisPath：Windows 路径按反斜杠切段，省略号也保持原风格', () => {
+  /* 短路径原样（保留反斜杠，不乱改风格） */
+  assert.equal(sf.ellipsisPath('D:\\work\\proj'), 'D:\\work\\proj');
+
+  /* 长路径 → 「...\最后一段」，不能出现正斜杠 */
+  const win = 'D:\\WuhuTech\\A2026HangYeDaShi\\branch_zhong_hai_you\\spark_industry_master';
+  assert.equal(sf.ellipsisPath(win), '...\\spark_industry_master');
+  assert.equal(sf.ellipsisPath(win, 40), '...\\spark_industry_master');
+  assert.equal(sf.ellipsisPath(win, 60),
+    '...\\branch_zhong_hai_you\\spark_industry_master');
+
+  /* 最后一段永远保留，且整串确实变短了 */
+  const out = sf.ellipsisPath(win, 24);
+  assert.ok(out.startsWith('...\\'), '长路径该以 ...\\ 开头：' + out);
+  assert.ok(out.endsWith('spark_industry_master'), '最后一段该保留：' + out);
+  assert.ok(out.indexOf('/') === -1, 'Windows 路径不该混入正斜杠：' + out);
+  assert.ok(out.length < win.length, '省略后该更短');
+});
+
+test('ellipsisPath：盘符与混合分隔符路径不丢段', () => {
+  /* 盘符段含冒号，不能被当成空段或切坏 */
+  assert.equal(sf.ellipsisPath('D:\\work\\proj', 12), 'D:\\work\\proj');
+  assert.equal(sf.ellipsisPath('D:\\work\\proj', 11), '...\\proj');
+
+  /* 混合分隔符：只要含反斜杠就按 Windows 风格输出，两种分隔符都能切段 */
+  assert.equal(sf.ellipsisPath('D:\\work/proj/sub', 10), '...\\sub');
+});
+
 test('ellipsisPathToWidth：量不出宽度时退回按字符数（vm 沙箱里没有 canvas）', () => {
   /* 沙箱里没有 document → 量宽度返回 0 → 走降级路径 */
   assert.equal(sf.ellipsisPathToWidth('~/workspace/ops', 300, '14px sans-serif'), '~/workspace/ops');
@@ -129,6 +157,10 @@ test('ellipsisPathToWidth：量不出宽度时退回按字符数（vm 沙箱里�
   /* 宽度为 0（量不出来）时退回 ellipsisPath 的字符数策略 */
   assert.equal(sf.ellipsisPathToWidth('~/workspace/community-management', 0),
     sf.ellipsisPath('~/workspace/community-management'));
+  /* Windows 路径同样退回原风格（反斜杠切段 + ...\） */
+  const win = 'D:\\WuhuTech\\A2026HangYeDaShi\\branch_zhong_hai_you\\spark_industry_master';
+  assert.equal(sf.ellipsisPathToWidth(win, 0), sf.ellipsisPath(win));
+  assert.ok(sf.ellipsisPathToWidth(win, 0).startsWith('...\\'));
 });
 
 test('selKey：选择集的键含项目与 id', () => {

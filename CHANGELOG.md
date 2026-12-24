@@ -14,6 +14,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   - 去掉 `--follow-tags` 推送建议（lightweight tag 推不上去，会静默跳过），统一 `git push origin <branch> <tag>`
   - `bin/bump-version.sh` / `bin/bump-version.ps1` 的推送提示同步去掉 `--follow-tags`
 
+### Fix
+- **web 控制台会话列表的 Windows 路径省略显示**：`ellipsisPath` / `ellipsisPathToWidth` 原来只按 `/` 切段，`D:\WuhuTech\...\spark_industry_master` 这类反斜杠路径被当作单段，省略完全失效，整条路径原样显示成 `.../D:\...`（尾部还会被 CSS 截掉）
+  - 改为同时识别 `/` 与 `\` 切段，省略后保持原路径风格：反斜杠路径用 `...\` 与 `\` 拼接，正斜杠路径仍是 `.../` 与 `/`
+  - **左栏项目列表、右侧会话表「项目」列、筛选后的右侧标题行**三处都走这套规则；右侧标题行原来直接显示完整路径，现在也按路径风格省略（完整路径放 hover `title`）
+  - 前端单测补 Windows 路径、盘符与混合分隔符用例；浏览器 e2e 补三处展示点的断言
+
 ### Tests
 - `internal/release/psscript_test.go`：`.ps1` 的字节级约定守卫（BOM + CRLF）改成**自动发现**仓库里所有 `.ps1`，不再靠手写清单
   - 之前是手写的 `psScripts` 数组 —— **新增 .ps1 忘了登记，那两条守卫就完全不覆盖它**：`verify-windows-daemon-detach.ps1`（2026-12-10 加入）就漏登记过 → BOM 漏了、CRLF 漏了，一路绿灯到 Windows 实机才炸（PS 5.1 按 ANSI 解码中文 → 整份脚本语法错误，验证脚本连阶段 1 都进不去）

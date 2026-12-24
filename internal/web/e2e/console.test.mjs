@@ -1849,3 +1849,79 @@ function fmtCompactForTest(n) {
   if (abs < 1e9) { return (n / 1e9).toFixed(2) + 'B'; }
   return trim(n / 1e9) + 'B';
 }
+
+/* ------------------------------------------------------------------------ */
+/* Windows 路径的省略展示（fix-windows-path-ellipsis）                       */
+/* ------------------------------------------------------------------------ */
+
+test('会话视图：Windows 路径在左栏、右侧项目列与标题行都按反斜杠风格省略', { skip: !PROJECTS_DIR }, async () => {
+  resetErrors();
+  await gotoView('sessions');
+
+  /* 回到「全部」——项目筛选下右表没有「项目」列，测不到右侧项目列。 */
+  const sideItems = await page.$$('#sidebar .side-item');
+  await click(sideItems[0], '左栏「全部」');
+  await page.waitForTimeout(200);
+
+  /* 造一个 Windows cwd 的项目（目录名是编码后的假名，cwd 只来自会话记录）。 */
+  const winCwd = 'D:\\WuhuTech\\A2026HangYeDaShi\\branch_zhong_hai_you\\spark_industry_master';
+  const projDir = '-e2e-win-path';
+  const dir = path.join(PROJECTS_DIR, projDir);
+  fs.mkdirSync(dir, { recursive: true });
+  const id = 'e2e-win-sess';
+  fs.writeFileSync(path.join(dir, id + '.jsonl'),
+    JSON.stringify({ type: 'attachment', cwd: winCwd }) + '\n');
+
+  try {
+    await click(page.locator('#view-sessions .toolbar button', { hasText: '刷新' }), '刷新');
+    await page.waitForFunction((cwd) => {
+      const els = document.querySelectorAll('#sidebar .side-cwd');
+      for (const e of els) {
+        if (e.title === cwd) { return true; }
+      }
+      return false;
+    }, winCwd, { timeout: 15000, polling: 100 });
+
+    /* ① 左侧项目列表：...\spark_industry_master，不能是 .../D:\... */
+    const sideWin = await page.$$eval('#sidebar .side-cwd', (els, cwd) => {
+      const e = els.find((x) => x.title === cwd);
+      return e ? { text: e.textContent, title: e.title } : null;
+    }, winCwd);
+    assert.ok(sideWin, '左侧项目列表里找不到刚造的 Windows 项目');
+    assert.ok(sideWin.text.startsWith('...\\'), '左栏 Windows 路径应以 ...\\ 开头：' + sideWin.text);
+    assert.ok(sideWin.text.endsWith('spark_industry_master'), '左栏应保留最后一段：' + sideWin.text);
+    assert.ok(!sideWin.text.includes('/'), '左栏 Windows 路径不该混入正斜杠：' + sideWin.text);
+
+    /* ② 右侧会话表的「项目」列：同一套规则 */
+    const tableWin = await page.$$eval('#view-sessions tbody td.cell-project', (tds, cwd) => {
+      const e = tds.find((x) => x.title === cwd);
+      return e ? { text: e.textContent, title: e.title } : null;
+    }, winCwd);
+    assert.ok(tableWin, '右侧会话表的项目列里找不到刚造的 Windows 项目');
+    assert.ok(tableWin.text.startsWith('...\\'), '右侧项目列应以 ...\\ 开头：' + tableWin.text);
+    assert.ok(tableWin.text.endsWith('spark_industry_master'), '右侧项目列应保留最后一段：' + tableWin.text);
+    assert.ok(!tableWin.text.includes('/'), '右侧项目列不该混入正斜杠：' + tableWin.text);
+
+    /* ③ 点该项目 → 右侧标题行同样按 Windows 风格省略，完整路径放 title */
+    const btns = await page.$$('#sidebar .side-item');
+    let target = null;
+    for (const b of btns) {
+      const t = await b.$eval('.side-cwd', (e) => e.title || '').catch(() => '');
+      if (t === winCwd) { target = b; break; }
+    }
+    assert.ok(target, '左侧项目列表里找不到可点击的 Windows 项目');
+    await click(target, '左栏 Windows 项目');
+    await page.waitForTimeout(300);
+
+    const head = await text('#view-sessions .page-head .sub');
+    assert.ok(head.startsWith('...\\'), '右侧标题行应以 ...\\ 开头：' + head);
+    assert.ok(head.includes('spark_industry_master'), '右侧标题行应保留最后一段：' + head);
+    assert.ok(!head.includes('D:\\WuhuTech'), '右侧标题行不该显示完整 Windows 路径：' + head);
+    assert.equal(await page.getAttribute('#view-sessions .page-head .sub', 'title'), winCwd,
+      '右侧标题行的 title 应是完整路径');
+
+    assertNoErrors('Windows 路径省略展示');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
