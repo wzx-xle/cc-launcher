@@ -217,6 +217,10 @@ before(async () => {
     headless: true,
     executablePath: exe,
     args: ['--no-sandbox', '--disable-dev-shm-usage'],
+    /* Playwright 默认传 `--hide-scrollbars` → 滚动条不占空间（宽高为 0）。
+     * 真实桌面浏览器的滚动条**占空间**，编辑器的"文本层 vs 高亮层"同步
+     * 缺陷只在占位滚动条下才会暴露 —— 不关掉这个默认参数，那类用例会空转。 */
+    ignoreDefaultArgs: ['--hide-scrollbars'],
   });
   page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   /* 默认超时压到 15s：卡住时快速失败并指出是哪个操作（Playwright 默认 30s，
@@ -758,6 +762,87 @@ test('Claude 视图：所有按钮点一遍都不报错', async () => {
     await click(btns2[i], 'Claude 视图按钮「' + label.trim() + '」');
   }
   assertNoErrors('Claude 视图');
+});
+
+test('Claude 视图：编辑器双向滚动时高亮层与文本层保持同步', async () => {
+  resetErrors();
+  await gotoView('claude');
+
+  /* 造一段"又宽又长"的 CLAUDE.md，让编辑器同时出现横、竖滚动条。
+   * 只改容器里的合成 HOME（`/home/test/.claude`），不碰真实数据。 */
+  const orig = await getJSON('/api/claude/file/claude-md');
+  const longText = Array.from({ length: 60 },
+    (_, i) => 'line ' + i + ' ' + 'x'.repeat(300)).join('\n');
+  const put = await fetch(BASE + '/api/claude/file/claude-md?token=' + TOKEN, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', 'If-Match': orig.etag },
+    body: JSON.stringify({ content: longText }),
+  });
+  assert.equal(put.status, 200, '写入长 CLAUDE.md 失败：HTTP ' + put.status);
+  const putBody = await put.json();
+
+  try {
+    /* 点左栏 CLAUDE.md 重新加载（编辑器此时还是旧内容） */
+    const items = await page.$$('#sidebar .side-item');
+    let clicked = false;
+    for (const it of items) {
+      if (((await it.textContent()) || '').includes('CLAUDE.md')) {
+        await it.click();
+        clicked = true;
+        break;
+      }
+    }
+    assert.ok(clicked, '左栏找不到 CLAUDE.md');
+    /* 条件等待内容加载完（别用固定 sleep —— 慢机器上会偶发失败） */
+    await page.waitForFunction(() => {
+      const ta = document.querySelector('#view-claude .editor textarea');
+      return !!(ta && ta.value.indexOf('line 59 ') >= 0);
+    }, { timeout: 10000 });
+
+    /* 滚到最右下。真实滚动会异步触发 scroll 事件，等两帧让它同步完再读。 */
+    const before = await page.evaluate(() => {
+      const ta = document.querySelector('#view-claude .editor textarea');
+      const pre = document.querySelector('#view-claude .editor pre.hl');
+      if (!ta || !pre) { return { error: '找不到编辑器' }; }
+      const gutterW = ta.offsetWidth - ta.clientWidth;
+      const gutterH = ta.offsetHeight - ta.clientHeight;
+      ta.scrollTop = 1e9;
+      ta.scrollLeft = 1e9;
+      return { gutterW, gutterH };
+    });
+    assert.equal(before.error, undefined, before.error);
+    /* 前置条件：滚动条真的占位 —— 否则这条用例空转（测不到错位） */
+    assert.ok(before.gutterW > 0 && before.gutterH > 0,
+      '滚动条没有占位，用例空转（gutter=' + before.gutterW + 'x' + before.gutterH + '）');
+    await page.evaluate(() => new Promise((resolve) => {
+      requestAnimationFrame(() => requestAnimationFrame(resolve));
+    }));
+
+    const pos = await page.evaluate(() => {
+      const ta = document.querySelector('#view-claude .editor textarea');
+      const pre = document.querySelector('#view-claude .editor pre.hl');
+      return {
+        taTop: ta.scrollTop, preTop: pre.scrollTop,
+        taLeft: ta.scrollLeft, preLeft: pre.scrollLeft,
+      };
+    });
+    assert.ok(pos.taTop > 0 && pos.taLeft > 0,
+      '没有滚到右下（top=' + pos.taTop + ', left=' + pos.taLeft + '）');
+    /* 高亮层被滚动条占位差截断时，滚到底会差一个滚动条高度/宽度 →
+     * 最下方/最右方的文本与选择高亮错位 */
+    assert.equal(pos.preTop, pos.taTop,
+      '竖向滚动不同步：pre=' + pos.preTop + ' vs textarea=' + pos.taTop);
+    assert.equal(pos.preLeft, pos.taLeft,
+      '横向滚动不同步：pre=' + pos.preLeft + ' vs textarea=' + pos.taLeft);
+    assertNoErrors('编辑器滚动');
+  } finally {
+    /* 还原原内容（容器 HOME，别影响后续用例的视图状态） */
+    await fetch(BASE + '/api/claude/file/claude-md?token=' + TOKEN, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', 'If-Match': putBody.etag },
+      body: JSON.stringify({ content: orig.content }),
+    }).catch(() => {});
+  }
 });
 
 test('会话视图：刷新、排序、筛选都不报错', async () => {

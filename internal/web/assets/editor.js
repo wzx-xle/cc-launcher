@@ -46,6 +46,17 @@
     wrap.appendChild(ta);
     host.appendChild(wrap);
 
+    /* syncGutter 让高亮层的可滚动范围与 textarea 对齐。
+     *
+     * textarea 出现滚动条时滚动条**占空间**（clientWidth/clientHeight 变小），
+     * 而 pre 是 overflow:hidden 不占 → 两者的最大 scrollLeft/scrollTop 差一个
+     * 滚动条宽/高 → 滚到最右/最下时 pre 被浏览器截断，文本层与选区错位。
+     * 把滚动条占位补到 pre 的右/下 padding（CSS 变量）上，最大滚动距离一致。 */
+    function syncGutter() {
+      pre.style.setProperty('--editor-gutter-w', (ta.offsetWidth - ta.clientWidth) + 'px');
+      pre.style.setProperty('--editor-gutter-h', (ta.offsetHeight - ta.clientHeight) + 'px');
+    }
+
     function render() {
       if (mode === 'json') {
         pre.innerHTML = window.CCL.highlight.highlightJSON(ta.value);
@@ -55,6 +66,7 @@
       /* <pre> 末尾补一个空格：否则最后一行空行在部分浏览器里不占高，
        * 滚动到底会差半行。 */
       pre.appendChild(document.createTextNode(' '));
+      syncGutter();
     }
 
     /* 校验：JSON 模式下解析失败就不给保存（调用方据此禁用保存按钮）。
@@ -95,6 +107,14 @@
       pre.scrollTop = ta.scrollTop;
       pre.scrollLeft = ta.scrollLeft;
     });
+
+    /* 容器尺寸变化（窗口缩放、布局重排）会让滚动条出现/消失 → 重算占位。
+     * 不做 window.resize 回退：编辑器每次切换文件都会重建，回退监听器挂在
+     * window 上永不清理（泄漏）；没有 ResizeObserver 的老浏览器只在内容
+     * 变化（render）时更新。 */
+    if (typeof ResizeObserver === 'function') {
+      new ResizeObserver(syncGutter).observe(wrap);
+    }
 
     render();
 

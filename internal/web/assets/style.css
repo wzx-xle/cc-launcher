@@ -1035,6 +1035,13 @@ tbody tr:last-child td { border-bottom: 0; }
   overflow: hidden;
   pointer-events: none;
   color: var(--text-primary);
+  /* 补偿 textarea 的滚动条占位（值由 editor.js 写入）：滚动条同时出现时
+   * textarea 的 clientWidth/clientHeight 会比 pre 小一个滚动条宽/高，
+   * 两者的最大滚动距离就差了这么多 → 滚到最右下时高亮层被截断、与文本
+   * 错位。把占位补到 pre 的右/下 padding 上，可滚动范围就对齐了。
+   * 14px / 12px 对应上面共用规则的 padding（右 14、下 12）。 */
+  padding-right: calc(14px + var(--editor-gutter-w, 0px));
+  padding-bottom: calc(12px + var(--editor-gutter-h, 0px));
 }
 .editor textarea {
   /* 绝对定位铺满 .editor 的 padding box（.editor 已是 relative）。
