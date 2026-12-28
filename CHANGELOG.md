@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.0.4] - 2026-12-28 — 401 页面输入 token 与 ccl web 纯 token 行
+
 ### Features
 - **web 控制台 401 页面支持直接输入 token**：session 过期或 token 被轮换后，401「需要访问 token」页面新增 token 输入框 + 提交按钮，提交走既有的 `GET /ui?token=` 流程换 session cookie 并进入控制台；错误 token 显示「token 不正确」提示，且用 `history.replaceState` 清掉地址栏里的 token（刷新不重复提交、不留浏览器历史）
 - **`ccl web` 输出增加一行纯 token**（含 `--rotate`）：单独一行只有 token 值，供 401 页面要求输入 token 时直接复制粘贴，不必从 URL 里挑 token
