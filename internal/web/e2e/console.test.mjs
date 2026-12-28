@@ -301,6 +301,44 @@ test('页面加载：四个视图都在，没有任何报错', async () => {
   assertNoErrors('加载');
 });
 
+/* 会话过期（cookie 失效 / 无 cookie）时浏览器拿到 401 页面，页面上要能直接
+ * 输入 token 提交恢复访问。用独立 browser context 模拟"没有 cookie 的新访客"
+ * —— 主 page 的 cookie 不受影响（不会打断后续用例）。 */
+test('会话过期：401 页面输入 token 提交后进入控制台', async () => {
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const p = await ctx.newPage();
+  try {
+    const r = await p.goto(BASE + '/ui', { waitUntil: 'domcontentloaded' });
+    assert.equal(r.status(), 401, '无 cookie 访问 /ui 应 401');
+
+    /* 页面上要有 token 输入框与提交按钮 */
+    assert.equal(await p.locator('input[name=token]').count(), 1, '401 页面应有 token 输入框');
+    assert.ok(await p.locator('button[type=submit]').count() >= 1, '401 页面应有提交按钮');
+
+    /* 错误 token：留在 401 页面、显示错误提示、地址栏不留 token */
+    await p.fill('input[name=token]', 'wrong-token');
+    await Promise.all([
+      p.waitForNavigation({ waitUntil: 'domcontentloaded' }),
+      p.click('button[type=submit]'),
+    ]);
+    const errBody = (await p.textContent('body')) || '';
+    assert.ok(errBody.includes('不正确'), '错误 token 应显示错误提示，实际：' + errBody);
+    assert.ok(!p.url().includes('token='), '错误 token 不应留在地址栏：' + p.url());
+
+    /* 正确 token：进入控制台 */
+    await p.fill('input[name=token]', TOKEN);
+    await Promise.all([
+      p.waitForNavigation({ waitUntil: 'domcontentloaded' }),
+      p.click('button[type=submit]'),
+    ]);
+    await p.waitForSelector('.nav-btn', { timeout: 10000 });
+    const navs = await p.locator('.nav-btn').count();
+    assert.ok(navs >= 4, '提交正确 token 后应进入控制台，nav 按钮数：' + navs);
+  } finally {
+    await ctx.close();
+  }
+});
+
 /* 页头的版本号：显示的是**服务这个页面的 daemon 二进制**的版本。
  *
  * 为什么页头要写版本号：daemon 常常比用户手里那份 ccl 旧（用户升级了但没

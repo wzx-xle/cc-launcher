@@ -49,6 +49,8 @@ const webHelp = `用法: ccl web [--rotate | --open] [--host <主机名>]...
 说明：
   - URL 形如 http://<主机>:4318/ui?token=<tok>；首次访问会种一个
     HttpOnly session cookie 并重定向到不带 token 的 /ui。
+  - 输出另含一行纯 token（单独一行、只有 token 值）：控制台 401 页面
+    要求输入 token（如 session 过期）时直接复制这一行粘贴即可。
   - 自动发现的 URL：每块真实网卡一条（跳过 Docker / 虚拟机 / WSL 的虚拟网桥，
     它们在别的机器上不通），外加 127.0.0.1，最多 5 条。
   - --host 只收主机名或 IPv4（不含端口 / scheme / 路径）；域名能不能用要自己
@@ -188,7 +190,7 @@ func runWeb(args []string) error {
 		}
 		fmt.Println("✓ token 已轮换")
 		fmt.Println("  旧的看板 URL 与此前签发的 session cookie 已全部失效，需要用下面的新 URL 重新访问。")
-		printWebURLs(dashboardURLs(tok, lanIPv4s(), hosts.hosts))
+		printWebURLs(dashboardURLs(tok, lanIPv4s(), hosts.hosts), tok)
 		return nil
 	}
 
@@ -205,7 +207,7 @@ func runWeb(args []string) error {
 		fmt.Println("✓ OTel daemon 已拉起（监听 :4318）")
 	}
 
-	printWebURLs(dashboardURLs(tok, lanIPv4s(), hosts.hosts))
+	printWebURLs(dashboardURLs(tok, lanIPv4s(), hosts.hosts), tok)
 
 	if *open {
 		if err := openBrowser(openTarget(tok, hosts.hosts)); err != nil {
@@ -271,11 +273,14 @@ func openTarget(tok string, extraHosts []string) string {
 	return fmt.Sprintf("http://127.0.0.1:%d/ui?token=%s", dashPort, tok)
 }
 
-// printWebURLs 打印组装好的看板 URL。
+// printWebURLs 打印组装好的看板 URL，外加一行**纯 token**。
 //
 // --host 追加的那几条在行尾标注出来 —— 用户要能一眼分出哪些是自动发现的、
 // 哪些是自己点的（自动发现的只在这台机器的网卡上可达）。
-func printWebURLs(urls []dashURL) {
+//
+// 纯 token 行（行内只有 token 值，不带标签）是给"控制台 401 页面要求输入
+// token"准备的：用户从终端复制这一行就能直接粘贴，不必从 URL 里挑 token。
+func printWebURLs(urls []dashURL, token string) {
 	fmt.Println()
 	fmt.Println("用量看板：")
 	for _, u := range urls {
@@ -285,6 +290,10 @@ func printWebURLs(urls []dashURL) {
 			fmt.Printf("  %s\n", u.url)
 		}
 	}
+	fmt.Println()
+	fmt.Println("访问 token（页面要求输入时粘贴）：")
+	/* 顶格、行内只有 token 值：三击选整行复制不会带上前导空白 */
+	fmt.Println(token)
 	fmt.Println()
 	fmt.Println("  首次访问会把 token 换成 session cookie 并重定向到不带 token 的地址。")
 }

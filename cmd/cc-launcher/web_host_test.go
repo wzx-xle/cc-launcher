@@ -129,6 +129,25 @@ func TestValidateHosts(t *testing.T) {
 	}
 }
 
+// TestPrintWebURLsPrintsPlainTokenLine 断言 ccl web 的输出里有一行**纯 token**：
+// 用户从终端复制 token 粘贴到 401 页面的输入框时，不必从 URL 里手工挑出 token。
+func TestPrintWebURLsPrintsPlainTokenLine(t *testing.T) {
+	urls := dashboardURLs("TOK", []string{"10.0.0.1"}, nil)
+	out := captureStdout(t, func() { printWebURLs(urls, "TOK") })
+
+	found := false
+	for _, line := range strings.Split(out, "\n") {
+		/* 整行严格等于 token：不能带缩进/标签（复制整行要能直接粘贴） */
+		if line == "TOK" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Errorf("输出里应有一行只含 token 值，got:\n%s", out)
+	}
+}
+
 // TestDashboardURLsCap 断言自动发现的 URL 上限 5 条（含 loopback）。
 func TestDashboardURLsCap(t *testing.T) {
 	ips := []string{"10.0.0.1", "10.0.0.2", "10.0.0.3", "10.0.0.4", "10.0.0.5", "10.0.0.6"}

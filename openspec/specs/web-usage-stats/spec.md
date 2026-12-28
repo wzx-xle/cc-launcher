@@ -2,7 +2,9 @@
 
 ## Purpose
 TBD - created by archiving change web-usage-stats-ui. Update Purpose after archive.
+
 ## Requirements
+
 ### Requirement: the daemon serves the usage dashboard on its existing listener
 The usage dashboard MUST be served by the already-running OTel daemon on the same listener it uses for OTLP ingestion. The dashboard MUST NOT require a second process, and MUST NOT occupy a second port.
 
@@ -52,6 +54,8 @@ Rotating the token MUST invalidate every session cookie previously issued, becau
 
 Unauthenticated requests MUST be rejected: the dashboard page and its static assets MUST respond `401` with a minimal HTML page explaining that a token is required and pointing at the command that prints the access URL; the JSON endpoint MUST respond `401` with a JSON error object.
 
+The HTML page MUST offer a token entry form — a text input and a submit button — so that a user whose session has expired can enter the token and regain access without returning to the terminal. Submitting the form MUST use the same `GET /ui?token=<token>` access path. When the submitted token does not match, the page MUST state that the token is incorrect, MUST NOT set a session cookie, and MUST NOT leave the submitted token in the address bar or browser history. When the submitted token matches, the response MUST be the same redirect and session cookie as the URL access path.
+
 #### Scenario: a token file is created on first start
 - **WHEN** the daemon starts and `~/.cc-launcher/web-token` does not exist
 - **THEN** the daemon creates it containing 64 lowercase hex characters, with file mode `0600`
@@ -83,6 +87,18 @@ Unauthenticated requests MUST be rejected: the dashboard page and its static ass
 #### Scenario: the token file is not world-readable
 - **WHEN** the token file exists
 - **THEN** its file mode is `0600` (readable and writable by the owner only)
+
+#### Scenario: the unauthorized page offers a token entry form
+- **WHEN** a client requests `GET /ui` without a valid session cookie or token
+- **THEN** the response is `401` and the HTML page carries a text input named `token` and a submit button that submits to `/ui`
+
+#### Scenario: submitting the correct token on the unauthorized page grants access
+- **WHEN** the user enters the correct token into the form on the unauthorized page and submits it
+- **THEN** the response is the redirect to `/ui` with a session cookie set, and the dashboard loads
+
+#### Scenario: submitting a wrong token shows an error on the page
+- **WHEN** the user enters a wrong token into the form on the unauthorized page and submits it
+- **THEN** the response is `401` with no session cookie, the page states that the token is incorrect, and the submitted token is removed from the address bar
 
 ### Requirement: the dashboard exposes a JSON stats endpoint
 `GET /api/stats` MUST return the usage aggregates for the requested window and filters as a single JSON object.
@@ -487,6 +503,7 @@ The `ccl` CLI MUST provide a `web` subcommand that gives the user access to the 
 - `ccl web --host HOST` MUST NOT print an additional URL whose host equals the host of an already printed URL.
 - `ccl web --rotate` MUST regenerate the token, and MUST state that previously issued URLs and sessions are no longer valid.
 - `ccl web --open` MUST open the dashboard URL in the system's default browser. When `--host` was given, it MUST open the URL of the first `--host` value; otherwise it MUST open the loopback URL.
+- `ccl web` MUST also print the access token on a line of its own — carrying the token value only — so that the user can copy it directly, for example to paste it into the token form of the dashboard. `ccl web --rotate` MUST print the new token the same way.
 
 `ccl serve --status` MUST also report the dashboard URL.
 
@@ -551,6 +568,10 @@ The `ccl web` command MUST NOT require the daemon to be running in order to prin
 #### Scenario: serve --status reports the dashboard URL
 - **WHEN** the user runs `ccl serve --status`
 - **THEN** stdout includes the dashboard URL
+
+#### Scenario: ccl web prints the token on its own line
+- **WHEN** the user runs `ccl web`
+- **THEN** stdout contains a line that holds only the access token, and the same line is printed after `ccl web --rotate` with the rotated token
 
 ### Requirement: the dashboard's stats endpoint performs a bounded number of database queries
 `GET /api/stats` MUST NOT run the bucket aggregation more than once per request, MUST NOT run the session-detail aggregation more than once per request, and MUST retrieve the project / provider / model share breakdowns through a single database query rather than one query per breakdown.
@@ -710,4 +731,3 @@ The dashboard MUST offer the export as two buttons at the head of its session ta
 #### Scenario: the export button is disabled while there is nothing to export
 - **WHEN** the dashboard shows a window that holds no session rows
 - **THEN** the export button of the session table is disabled
-

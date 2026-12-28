@@ -284,6 +284,83 @@ func TestAuth_WrongToken(t *testing.T) {
 	}
 }
 
+// TestAuth_UnauthorizedPageOffersTokenForm 断言 401 页面带 token 输入框与提交
+// 按钮：会话过期后用户可以直接在页面上输入 token 恢复访问，不必回终端复制 URL。
+func TestAuth_UnauthorizedPageOffersTokenForm(t *testing.T) {
+	ts, _, _ := newTestServer(t)
+
+	resp, err := http.Get(ts.URL + "/ui")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("want 401, got %d", resp.StatusCode)
+	}
+	page := string(body)
+	for _, want := range []string{
+		`<form`, `action="/ui"`, `method="get"`,
+		`name="token"`, `type="submit"`,
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("401 页面缺少 %q，got:\n%s", want, page)
+		}
+	}
+	// 没有提交过 token 时不该显示错误提示
+	if strings.Contains(page, "不正确") {
+		t.Errorf("首次打开 401 页面不该带错误提示，got:\n%s", page)
+	}
+}
+
+// TestAuth_WrongTokenShowsError 断言提交错误 token 的 401 页面有明确错误提示
+// （而不是沉默地给同一个页面），且仍不种 cookie。
+func TestAuth_WrongTokenShowsError(t *testing.T) {
+	ts, _, _ := newTestServer(t)
+	client := &http.Client{
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	resp, err := client.Get(ts.URL + "/ui?token=wrong")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("want 401, got %d", resp.StatusCode)
+	}
+	if !strings.Contains(string(body), "不正确") {
+		t.Errorf("错误 token 的 401 页面应提示 token 不正确，got:\n%s", body)
+	}
+}
+
+// TestAuth_TokenSurroundingWhitespace 断言粘贴带首尾空白/换行的 token 仍能通过：
+// 从终端复制"纯 token 行"常带换行或空格。
+func TestAuth_TokenSurroundingWhitespace(t *testing.T) {
+	ts, srv, _ := newTestServer(t)
+	client := &http.Client{
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	resp, err := client.Get(ts.URL + "/ui?token=%20" + srv.Token() + "%0A")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusFound {
+		t.Fatalf("带首尾空白的正确 token 应 302，got %d", resp.StatusCode)
+	}
+}
+
 // TestAuth_ValidTokenRedirects 断言正确 token → 302 + Set-Cookie + 地址栏无 token。
 func TestAuth_ValidTokenRedirects(t *testing.T) {
 	ts, srv, _ := newTestServer(t)

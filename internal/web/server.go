@@ -213,9 +213,13 @@ func (s *Server) protect(next http.Handler, jsonMode bool) http.Handler {
 		token := s.currentToken()
 
 		// 1) URL 换 cookie
-		if tok := r.URL.Query().Get("token"); tok != "" {
+		//
+		// token 前后空白先 trim：从终端复制"纯 token 行"常带换行/空格，
+		// 粘贴进输入框或拼进 URL 后不该因为空白而校验失败（token 是 hex，
+		// 合法值本身不含空白）。
+		if tok := strings.TrimSpace(r.URL.Query().Get("token")); tok != "" {
 			if !tokenEqual(tok, token) {
-				s.unauthorized(w, jsonMode)
+				s.unauthorizedWith(w, jsonMode, true)
 				return
 			}
 			if jsonMode {
@@ -256,8 +260,14 @@ func (s *Server) newSessionCookie(token string) *http.Cookie {
 	}
 }
 
-// unauthorized 返回 401。
+// unauthorized 返回 401（没有提交过 token 的未鉴权访问）。
 func (s *Server) unauthorized(w http.ResponseWriter, jsonMode bool) {
+	s.unauthorizedWith(w, jsonMode, false)
+}
+
+// unauthorizedWith 返回 401；wrongToken 表示请求里带了 token 但不匹配 ——
+// 页面侧据此多显示一行"token 不正确"的提示。
+func (s *Server) unauthorizedWith(w http.ResponseWriter, jsonMode, wrongToken bool) {
 	if jsonMode {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(http.StatusUnauthorized)
@@ -266,11 +276,24 @@ func (s *Server) unauthorized(w http.ResponseWriter, jsonMode bool) {
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(http.StatusUnauthorized)
-	_, _ = w.Write([]byte(unauthorizedHTML))
+	_, _ = w.Write([]byte(unauthorizedHTML(wrongToken)))
 }
 
-// unauthorizedHTML 是未鉴权时页面侧的极简提示。
-const unauthorizedHTML = `<!doctype html>
+// unauthorizedHTML 是未鉴权时页面侧的提示 + token 输入表单。
+//
+// 页面带一个纯 HTML 表单（GET /ui?token=<输入>）：提交后走与 `ccl web` URL
+// 相同的换 cookie 流程 —— 会话过期后用户不必回终端重新复制整条 URL。
+// 表单提交的错误 token 会短暂进入地址栏；页面脚本用 history.replaceState
+// 把它清掉（刷新不重复提交、token 不留浏览器历史）。
+func unauthorizedHTML(wrongToken bool) string {
+	errLine := ""
+	if wrongToken {
+		errLine = `<p class="err">token 不正确，请检查后重试。</p>`
+	}
+	return strings.Replace(unauthorizedHTMLTemplate, "{{ERR}}", errLine, 1)
+}
+
+const unauthorizedHTMLTemplate = `<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>需要访问 token</title>
@@ -279,16 +302,34 @@ body{font-family:system-ui,-apple-system,"Segoe UI",sans-serif;margin:0;padding:
      background:#fbfbfd;color:#1c1c1e;line-height:1.6}
 .card{max-width:32rem;margin:0 auto;background:#fff;border:1px solid #e4e4e7;border-radius:12px;padding:1.5rem}
 code{background:#f4f4f5;padding:.15em .4em;border-radius:4px}
+form{display:flex;gap:.5rem;margin-top:1rem;flex-wrap:wrap}
+input[type=text]{flex:1;min-width:12rem;font:inherit;padding:.5rem .6rem;border:1px solid #d4d4d8;
+     border-radius:8px;background:#fff;color:inherit}
+button{font:inherit;padding:.5rem 1rem;border:0;border-radius:8px;background:#2a78d6;color:#fff;cursor:pointer}
+button:hover{background:#2469bd}
+.err{color:#c92a2a;margin:.75rem 0 0}
 @media (prefers-color-scheme:dark){
   body{background:#111113;color:#f4f4f5}
   .card{background:#1c1c1e;border-color:#2e2e31}
   code{background:#2e2e31}
+  input[type=text]{background:#111113;border-color:#3a3a3e}
+  .err{color:#ff8787}
 }
 </style></head>
 <body><div class="card">
 <h1 style="font-size:1.15rem;margin:0 0 .75rem">需要访问 token</h1>
-<p>看板受 token 保护。请在终端运行 <code>ccl web</code> 获取带 token 的访问 URL。</p>
-</div></body></html>
+<p>看板受 token 保护。请在终端运行 <code>ccl web</code> 获取 token 或带 token 的访问 URL。</p>
+{{ERR}}
+<form method="get" action="/ui">
+<input type="text" name="token" autocomplete="off" autocapitalize="off" spellcheck="false" autofocus placeholder="粘贴 ccl web 输出的 token">
+<button type="submit">进入控制台</button>
+</form>
+</div>
+<script>
+/* 错误提交会把 ?token=... 留在地址栏/历史里——清掉（刷新不重复提交、token 不留历史） */
+if (location.search) { history.replaceState(null, '', location.pathname); }
+</script>
+</body></html>
 `
 
 // ---------------------------------------------------------------------------
