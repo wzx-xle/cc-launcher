@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.0.3] - 2026-12-28 — 编辑器双向滚动条错位修复
+
+### Fix
+- **web 控制台 Claude 视图编辑器（`CLAUDE.md`）双向滚动条同时出现时，最下方/最右方文本与选区错位**：透明 textarea 叠在高亮 `<pre>` 上的实现里，textarea 出现占位滚动条后 `clientWidth/clientHeight` 各少一个滚动条宽/高，而 `<pre>`（`overflow: hidden`）不占 → 两层最大滚动距离差一个滚动条的距离，滚到底时高亮层被浏览器截断（实测差 15px）
+  - `editor.js` 运行时读取滚动条占位并写入 CSS 变量，`style.css` 把占位补到高亮层的右/下 padding 上，两层最大滚动距离对齐；内容/尺寸变化时自动重算
+  - e2e 关闭 Playwright 默认的 `--hide-scrollbars`（否则滚动条不占位，该缺陷测不出来），并新增用例断言滚到最右下时两层 `scrollTop`/`scrollLeft` 完全一致
+
 ## [1.0.2] - 2026-12-24 — Windows 路径按原风格省略
 
 ### Refactor
