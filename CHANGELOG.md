@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-30 — 提供商归档功能
+
 ### Features
 - **provider 归档功能**：不再使用的 provider 可移入 `~/.cc-launcher/providers/archived/`，配置原样保留但退出选择列表
   - 存储：归档 / 恢复都是 `os.Rename` 移动（字节、JSONC 注释、权限不变），不覆盖已存在文件；名称跨「活跃 + 归档」唯一（创建 / 复制 / `ccl provider --new` 遇归档同名拒绝）
