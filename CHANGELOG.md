@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-30 — 会话表用量列与行内删除
+
 ### Features
 - **web 控制台会话表增加「用量」与「操作」两列**（全部项目 / 单项目两个视图同步）：
   - 用量取自会话记录的 `cost-state` 累计记录（按 `startTime` 分段取最后快照后求和；实测与遥测库逐字段一致，不受 90 天保留期限制）；显示 `总词元（缓存占比）`，无记录或总量为零显示 `—`，悬停看四类分项；复用 `usageformat.js` 与 `stats.SessionStats` 口径
