@@ -7,8 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Features
+- **web 控制台会话表增加「用量」与「操作」两列**（全部项目 / 单项目两个视图同步）：
+  - 用量取自会话记录的 `cost-state` 累计记录（按 `startTime` 分段取最后快照后求和；实测与遥测库逐字段一致，不受 90 天保留期限制）；显示 `总词元（缓存占比）`，无记录或总量为零显示 `—`，悬停看四类分项；复用 `usageformat.js` 与 `stats.SessionStats` 口径
+  - `GET /api/sessions` 每项新增 `usage` 字段（无数据为 `null`；`total` / `input` / `output` / `cache_read` / `cache_creation` / `cache_ratio`，总量为零时 `cache_ratio` 为 `null`）
+  - 操作列每行一个「删除」按钮：确认框写明会话与 7 天可恢复提示，确认后调用既有单会话删除接口进回收站并刷新会话列表与回收站；取消不删；会话已不存在时提示事实而非成功
+  - 会话索引改为读到文件尾（`cost-state` 可能出现在标题之后），仍只解码字段白名单内的内容，不物化 `message`
+
 ### Fix
 - **去掉 scoop manifest 的 `pre_uninstall` 钩子**：scoop 在 update 时也会触发它，时机不对（会在更新时停掉 daemon / 输出 hook 提示）；`build.sh bump-scoop` 与 `bin/bump-scoop.ps1` 不再生成该字段，bucket manifest 同步移除，README 改为提示更新 / 卸载前手动 `ccl serve --stop`
+
+### Tests
+- `internal/sessionindex/sessionindex_test.go` 补 `cost-state` 用量提取用例（多模型求和、同 `startTime` 快照去重、分段求和、无记录 / 全零、非 cost-state 忽略、标题后继续扫描、坏行容错）
+- `internal/web/sessions_test.go` 补 `usage` 字段名与数值 / `null` / 零总量占比用例；字段白名单双向断言加入 `usage`
+- `internal/web/jstest/sessions.test.mjs` 补 `fmtUsage` / `usageTitle` 用例
+- `internal/web/e2e/console.test.mjs` 补两个视图的用量列与行内删除（取消 / 确认 / 已不存在）浏览器用例
+
+### Docs
+- `docs/web-console.md` 会话视图补充「会话表的用量列」数据来源、聚合口径与占位符规则，以及行内删除说明
 
 ## [1.1.0] - 2026-12-30 — 提供商归档功能
 

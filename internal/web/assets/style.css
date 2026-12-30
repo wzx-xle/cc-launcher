@@ -1101,22 +1101,26 @@ tbody tr:last-child td { border-bottom: 0; }
  *   - table-layout: fixed → 列宽只认 .w-* 的值，不受内容长度影响
  *   - width: max-content → 表宽 = 各列宽之和，**不随视口拉伸**
  *     （拉伸的话多出来的空间会被平摊，两张表的列就又错位了）
- *   - 回收站表比会话表多两列（删除时间 / 操作），但它们在**末尾**，
- *     所以前面 6 列的位置完全一致
+ *   - 会话表有「用量」列（体积之后）与「操作」列（末尾）；回收站表本次
+ *     不加用量列，从「用量」之后两张表不再逐列对齐（见下方 .w-usage 注释）
  */
 .session-table {
   table-layout: fixed;
   min-width: 100%;
 }
-/* 固定宽的列：两张表**必须完全一致**，否则同名列会错位。
+/* 固定宽的列：两张表**同名列必须一致**，否则同名列会错位。
  *
  * **id 列不给固定宽度** —— 它自适应，吃掉表格剩余的空间。这样两张表的
  * id 列起点相同（起点 = 前面各列宽之和，与视口宽度无关），而宽度可以不同。
+ *
+ * 会话表比回收站表多「用量」列（插在体积之后），回收站表不显示用量 ——
+ * 所以两张表从「用量」之后不再逐列对齐（有意为之，回收站表本次不改）。
  */
 .session-table .w-check   { width: 40px; }
 .session-table .w-title   { width: 250px; }
 .session-table .w-project { width: 210px; }
 .session-table .w-size    { width: 92px; }
+.session-table .w-usage   { width: 150px; }
 .session-table .w-time    { width: 145px; }
 .session-table .w-del     { width: 145px; }
 .session-table .w-act     { width: 92px; }

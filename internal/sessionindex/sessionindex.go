@@ -15,12 +15,15 @@
 //
 // # 纪律：字段级白名单
 //
-// 只读两个字段：
+// 只读这些字段：
 //
 //   - 顶层 `cwd`（**任何**记录类型都允许取）
 //   - `type == "ai-title"` 记录的 `aiTitle`
+//   - 第一条带 `timestamp` 记录的 `timestamp`
+//   - `type == "cost-state"` 记录的 `startTime` 与 `modelUsage` 里四类词元计数
+//     （只用于用量汇总，不物化成本等其他字段）
 //
-// 其余一律不解码（`message` / `lastPrompt` / `cost-state` …）——见
+// 其余一律不解码（`message` / `lastPrompt` …）——见
 // internal/jsonlscan 的说明（永不返回 RawMessage，prompt 内容不进内存）。
 //
 // # 目录名的处理
@@ -43,6 +46,20 @@ import (
 	"sync"
 	"time"
 )
+
+// Usage 是一个会话的累计词元用量。
+//
+// 四类与 internal/stats 的 SessionStats 同口径：输入 + 输出 + 缓存读 + 缓存写。
+type Usage struct {
+	// Input 是输入词元数。
+	Input int64
+	// Output 是输出词元数。
+	Output int64
+	// CacheRead 是缓存读词元数。
+	CacheRead int64
+	// CacheCreation 是缓存写词元数。
+	CacheCreation int64
+}
 
 // Session 是一个会话记录文件的元数据。
 type Session struct {
@@ -68,6 +85,11 @@ type Session struct {
 	StartTime time.Time
 	// Project 是所属项目的**不透明 ID**（不是目录名——见包注释）。
 	Project string
+	// Usage 是会话的累计词元用量（来自 `cost-state` 记录）。
+	//
+	// **nil 表示记录里没有可用的 `cost-state`**（活动会话、异常终止等）——
+	// 与"有记录但计数全零"不同。
+	Usage *Usage
 }
 
 // Project 是一个项目目录的聚合。

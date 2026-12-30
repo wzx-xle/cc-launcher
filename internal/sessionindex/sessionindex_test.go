@@ -390,6 +390,169 @@ func TestValidSessionID(t *testing.T) {
 	}
 }
 
+// ---------------------------------------------------------------------------
+// 用量（cost-state）
+// ---------------------------------------------------------------------------
+
+// TestIndex_UsageSumsAcrossModels 断言一条 cost-state 记录的 modelUsage 按模型求和。
+func TestIndex_UsageSumsAcrossModels(t *testing.T) {
+	dir := t.TempDir()
+	writeSession(t, dir, "p", "S1",
+		`{"type":"cost-state","sessionId":"S1","startTime":1000,"totalCostUSD":9.9,`+
+			`"modelUsage":{"m1":{"inputTokens":10,"outputTokens":2,"cacheReadInputTokens":3,"cacheCreationInputTokens":1,"costUSD":1.5},`+
+			`"m2":{"inputTokens":20,"outputTokens":4,"cacheReadInputTokens":6,"cacheCreationInputTokens":2,"costUSD":2.5}}}`+"\n")
+
+	idx := New(dir).Index(false)
+	s, ok := findSession(idx, "S1")
+	if !ok {
+		t.Fatal("索引里没有 S1")
+	}
+	if s.Usage == nil {
+		t.Fatal("Usage 不该为 nil")
+	}
+	want := Usage{Input: 30, Output: 6, CacheRead: 9, CacheCreation: 3}
+	if *s.Usage != want {
+		t.Errorf("Usage = %+v，期望 %+v", *s.Usage, want)
+	}
+}
+
+// TestIndex_UsageAggregatesSegments 断言不同 startTime 的分段求和。
+func TestIndex_UsageAggregatesSegments(t *testing.T) {
+	dir := t.TempDir()
+	writeSession(t, dir, "p", "S1",
+		`{"type":"cost-state","startTime":1000,"modelUsage":{"m":{"inputTokens":10,"outputTokens":1,"cacheReadInputTokens":100,"cacheCreationInputTokens":0}}}`+"\n"+
+			`{"type":"cost-state","startTime":2000,"modelUsage":{"m":{"inputTokens":20,"outputTokens":2,"cacheReadInputTokens":200,"cacheCreationInputTokens":5}}}`+"\n")
+
+	idx := New(dir).Index(false)
+	s, _ := findSession(idx, "S1")
+	if s.Usage == nil {
+		t.Fatal("Usage 不该为 nil")
+	}
+	want := Usage{Input: 30, Output: 3, CacheRead: 300, CacheCreation: 5}
+	if *s.Usage != want {
+		t.Errorf("Usage = %+v，期望 %+v", *s.Usage, want)
+	}
+}
+
+// TestIndex_UsageRepeatedSnapshotCountsOnce 断言同一 startTime 的多条快照只算一次（取最后一条）。
+func TestIndex_UsageRepeatedSnapshotCountsOnce(t *testing.T) {
+	dir := t.TempDir()
+	writeSession(t, dir, "p", "S1",
+		`{"type":"cost-state","startTime":1000,"modelUsage":{"m":{"inputTokens":10,"outputTokens":1,"cacheReadInputTokens":100,"cacheCreationInputTokens":0}}}`+"\n"+
+			`{"type":"cost-state","startTime":1000,"modelUsage":{"m":{"inputTokens":15,"outputTokens":3,"cacheReadInputTokens":150,"cacheCreationInputTokens":1}}}`+"\n")
+
+	idx := New(dir).Index(false)
+	s, _ := findSession(idx, "S1")
+	if s.Usage == nil {
+		t.Fatal("Usage 不该为 nil")
+	}
+	want := Usage{Input: 15, Output: 3, CacheRead: 150, CacheCreation: 1}
+	if *s.Usage != want {
+		t.Errorf("Usage = %+v，期望最后一条快照 %+v（不是相加）", *s.Usage, want)
+	}
+}
+
+// TestIndex_UsageNilWithoutCostState 断言没有 cost-state 时 Usage 为 nil，
+// 且 assistant message 的 usage 字段不被用来推算。
+func TestIndex_UsageNilWithoutCostState(t *testing.T) {
+	dir := t.TempDir()
+	writeSession(t, dir, "p", "S1",
+		`{"type":"assistant","message":{"id":"msg_1","usage":{"input_tokens":100,"output_tokens":20,"cache_read_input_tokens":5,"cache_creation_input_tokens":0}}}`+"\n"+
+			`{"type":"attachment","cwd":"/home/u/proj"}`+"\n")
+
+	idx := New(dir).Index(false)
+	s, _ := findSession(idx, "S1")
+	if s.Usage != nil {
+		t.Errorf("没有 cost-state 时 Usage 应为 nil，实际 %+v", *s.Usage)
+	}
+	if s.Cwd != "/home/u/proj" {
+		t.Errorf("cwd = %q，期望 /home/u/proj", s.Cwd)
+	}
+}
+
+// TestIndex_UsageZeroCostStateIsNotNil 断言全零 cost-state 仍算「有数据」。
+func TestIndex_UsageZeroCostStateIsNotNil(t *testing.T) {
+	dir := t.TempDir()
+	writeSession(t, dir, "p", "S1",
+		`{"type":"cost-state","startTime":1000,"modelUsage":{"m":{"inputTokens":0,"outputTokens":0,"cacheReadInputTokens":0,"cacheCreationInputTokens":0}}}`+"\n")
+
+	idx := New(dir).Index(false)
+	s, _ := findSession(idx, "S1")
+	if s.Usage == nil {
+		t.Fatal("全零 cost-state 的 Usage 不该为 nil")
+	}
+	if *s.Usage != (Usage{}) {
+		t.Errorf("Usage = %+v，期望全零", *s.Usage)
+	}
+}
+
+// TestIndex_UsageIgnoresNonCostStateRecord 断言非 cost-state 记录带 modelUsage 也不参与累计。
+func TestIndex_UsageIgnoresNonCostStateRecord(t *testing.T) {
+	dir := t.TempDir()
+	writeSession(t, dir, "p", "S1",
+		`{"type":"assistant","modelUsage":{"m":{"inputTokens":999,"outputTokens":999,"cacheReadInputTokens":999,"cacheCreationInputTokens":999}}}`+"\n")
+
+	idx := New(dir).Index(false)
+	s, _ := findSession(idx, "S1")
+	if s.Usage != nil {
+		t.Errorf("非 cost-state 记录的 modelUsage 不该被算入，实际 %+v", *s.Usage)
+	}
+}
+
+// TestIndex_UsageAfterTitleStillScanned 断言标题命中后仍继续扫到文件尾找 cost-state。
+func TestIndex_UsageAfterTitleStillScanned(t *testing.T) {
+	dir := t.TempDir()
+	writeSession(t, dir, "p", "S1",
+		`{"type":"ai-title","aiTitle":"标题"}`+"\n"+
+			`{"type":"cost-state","startTime":1000,"modelUsage":{"m":{"inputTokens":7,"outputTokens":8,"cacheReadInputTokens":9,"cacheCreationInputTokens":10}}}`+"\n")
+
+	idx := New(dir).Index(false)
+	s, _ := findSession(idx, "S1")
+	if s.Title != "标题" {
+		t.Errorf("title = %q，期望 标题", s.Title)
+	}
+	if s.Usage == nil {
+		t.Fatal("标题命中后仍应继续读到 cost-state")
+	}
+	want := Usage{Input: 7, Output: 8, CacheRead: 9, CacheCreation: 10}
+	if *s.Usage != want {
+		t.Errorf("Usage = %+v，期望 %+v", *s.Usage, want)
+	}
+}
+
+// TestIndex_UsageMissingStartTimeAccumulates 断言 startTime 缺失或类型不对时
+// 不共用 key 0 互相覆盖，而是各自计入（累加）。
+func TestIndex_UsageMissingStartTimeAccumulates(t *testing.T) {
+	dir := t.TempDir()
+	writeSession(t, dir, "p", "S1",
+		`{"type":"cost-state","modelUsage":{"m":{"inputTokens":10,"outputTokens":1,"cacheReadInputTokens":100,"cacheCreationInputTokens":0}}}`+"\n"+
+			`{"type":"cost-state","startTime":"not-a-number","modelUsage":{"m":{"inputTokens":20,"outputTokens":2,"cacheReadInputTokens":200,"cacheCreationInputTokens":0}}}`+"\n")
+
+	idx := New(dir).Index(false)
+	s, _ := findSession(idx, "S1")
+	if s.Usage == nil {
+		t.Fatal("Usage 不该为 nil")
+	}
+	want := Usage{Input: 30, Output: 3, CacheRead: 300, CacheCreation: 0}
+	if *s.Usage != want {
+		t.Errorf("Usage = %+v，期望 %+v（缺失 startTime 的记录应累加而不是覆盖）", *s.Usage, want)
+	}
+}
+
+// TestIndex_MalformedCostStateKeepsMetadata 断言坏 cost-state 行不影响已取到的元数据。
+func TestIndex_MalformedCostStateKeepsMetadata(t *testing.T) {
+	dir := t.TempDir()
+	writeSession(t, dir, "p", "S1",
+		`{"type":"attachment","cwd":"/home/u/proj"}`+"\n"+
+			`{"type":"cost-state","modelUsage":`+"\n")
+
+	idx := New(dir).Index(false)
+	s, _ := findSession(idx, "S1")
+	if s.Cwd != "/home/u/proj" {
+		t.Errorf("cwd = %q，期望 /home/u/proj", s.Cwd)
+	}
+}
+
 // dumpIndex 把索引拍成字符串（用来断言"内容没进索引"）。
 func dumpIndex(idx *Index) string {
 	var b strings.Builder

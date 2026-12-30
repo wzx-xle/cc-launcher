@@ -19,16 +19,20 @@ import { fileURLToPath } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SRC = path.join(HERE, '..', 'assets', 'sessions.js');
+const USAGE_SRC = path.join(HERE, '..', 'assets', 'usageformat.js');
 
-/* loadFormat 在 vm 沙箱里加载 sessions.js，取它导出的纯逻辑。
+/* loadFormat 在 vm 沙箱里加载 usageformat.js + sessions.js，取它导出的纯逻辑。
  *
  * sessions.js 顶层只定义函数 + 挂 window.CCL，**不碰 document**（DOM 只在
- * 渲染时用），所以沙箱里给个空 window 就够。
+ * 渲染时用），所以沙箱里给个空 window 就够。usageformat.js 必须先加载 ——
+ * fmtUsage 复用它的进位与占位符规则（与页面里 script 顺序一致）。
  */
 function loadFormat() {
-  const src = fs.readFileSync(SRC, 'utf8');
   const sandbox = { window: {} };
   vm.createContext(sandbox);
+  const usageSrc = fs.readFileSync(USAGE_SRC, 'utf8');
+  vm.runInContext(usageSrc, sandbox, { filename: USAGE_SRC });
+  const src = fs.readFileSync(SRC, 'utf8');
   vm.runInContext(src, sandbox, { filename: SRC });
   return sandbox.window.CCL.sessionsFormat;
 }
@@ -81,6 +85,34 @@ test('fmtAgo：非法输入不炸', () => {
 test('fmtSelection：汇总条文字', () => {
   assert.equal(sf.fmtSelection(0, 0), '已选 0 项 · 0 B');
   assert.equal(sf.fmtSelection(3, 44.9 * 1024 * 1024), '已选 3 项 · 44.9 MB');
+});
+
+test('fmtUsage：总词元（缓存占比），复用 usageformat 的进位规则', () => {
+  assert.equal(sf.fmtUsage({
+    total: 83656086, input: 555661, output: 330792,
+    cache_read: 82769633, cache_creation: 0, cache_ratio: 0.9879
+  }), '83.7M (98.8%)');
+  /* 总量非零、占比真的是 0 → 0.0%，不是占位符 */
+  assert.equal(sf.fmtUsage({
+    total: 500, input: 500, output: 0,
+    cache_read: 0, cache_creation: 0, cache_ratio: 0
+  }), '500 (0.0%)');
+});
+
+test('fmtUsage：无数据或总量为零 → 占位符「—」', () => {
+  assert.equal(sf.fmtUsage(null), '—');
+  assert.equal(sf.fmtUsage(undefined), '—');
+  assert.equal(sf.fmtUsage({ total: 0, input: 0, output: 0, cache_read: 0, cache_creation: 0 }), '—');
+  assert.equal(sf.fmtUsage({}), '—');
+});
+
+test('usageTitle：悬停分项', () => {
+  assert.equal(sf.usageTitle({
+    total: 83656086, input: 555661, output: 330792,
+    cache_read: 82769633, cache_creation: 0, cache_ratio: 0.9879
+  }), '输入 556K · 输出 331K · 缓存读 82.8M · 缓存写 0');
+  assert.equal(sf.usageTitle(null), '');
+  assert.equal(sf.usageTitle({ total: 0, input: 0, output: 0, cache_read: 0, cache_creation: 0 }), '');
 });
 
 test('fmtWhen：1 小时内给相对时间，超过 1 小时给具体日期时间', () => {

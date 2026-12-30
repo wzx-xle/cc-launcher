@@ -13,6 +13,7 @@ import (
 
 	"cc-launcher/internal/pathutil"
 	"cc-launcher/internal/sessionindex"
+	"cc-launcher/internal/stats"
 	"cc-launcher/internal/trash"
 )
 
@@ -51,6 +52,54 @@ type sessionItem struct {
 	StartTime string `json:"start_time"`
 	// Project 是**不透明**的项目 ID（不是目录名）。
 	Project string `json:"project"`
+	// Usage 是会话的累计词元用量；没有 `cost-state` 记录时为 null（字段始终存在）。
+	Usage *sessionUsage `json:"usage"`
+}
+
+// sessionUsage 是会话项的词元用量。
+//
+// 字段名与 [usageWindow]（`GET /api/providers/{name}/usage`）对齐；
+// `cache_ratio` 在总量为零时为 null（不是 0）——与 usage.go 的约定一致。
+type sessionUsage struct {
+	// Total 是四类词元之和。
+	Total int64 `json:"total"`
+	// Input 是输入词元数。
+	Input int64 `json:"input"`
+	// Output 是输出词元数。
+	Output int64 `json:"output"`
+	// CacheRead 是缓存读词元数。
+	CacheRead int64 `json:"cache_read"`
+	// CacheCreation 是缓存写词元数。
+	CacheCreation int64 `json:"cache_creation"`
+	// CacheRatio 是缓存词元占总词元的比例（0~1）；总量为零时为 null。
+	CacheRatio *float64 `json:"cache_ratio"`
+}
+
+// sessionUsageOf 把索引里的用量转成响应结构。
+//
+// total 与 cache_ratio 直接复用 [stats.SessionStats] 的 TotalTokens / CacheRatio
+// —— 与用量视图、ccl stats 同一套口径，不另写公式。
+func sessionUsageOf(u *sessionindex.Usage) *sessionUsage {
+	if u == nil {
+		return nil
+	}
+	ss := stats.SessionStats{
+		InputTokens:  u.Input,
+		OutputTokens: u.Output,
+		CacheCreate:  u.CacheCreation,
+		CacheRead:    u.CacheRead,
+	}
+	out := &sessionUsage{
+		Total:         ss.TotalTokens(),
+		Input:         u.Input,
+		Output:        u.Output,
+		CacheRead:     u.CacheRead,
+		CacheCreation: u.CacheCreation,
+	}
+	if r, ok := ss.CacheRatio(); ok {
+		out.CacheRatio = &r
+	}
+	return out
 }
 
 // projectItem 是 GET /api/sessions 里的一个项目项。
@@ -243,6 +292,7 @@ func (s *Server) handleAPISessions(w http.ResponseWriter, r *http.Request) {
 			Size:    sess.Size,
 			ModTime: sess.ModTime.Format(time.RFC3339),
 			Project: sess.Project,
+			Usage:   sessionUsageOf(sess.Usage),
 		}
 		if !sess.StartTime.IsZero() {
 			item.StartTime = sess.StartTime.Format(time.RFC3339)

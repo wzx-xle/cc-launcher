@@ -2,6 +2,7 @@ package web
 
 import (
 	"encoding/json"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -105,7 +106,7 @@ func TestAPISessions_FieldNames(t *testing.T) {
 	}
 
 	// 白名单 = spec 的字段名清单。顺序固定，错误信息才稳定。
-	want := []string{"id", "cwd", "title", "size", "mod_time", "start_time", "project"}
+	want := []string{"id", "cwd", "title", "size", "mod_time", "start_time", "project", "usage"}
 	wantSet := make(map[string]bool, len(want))
 	for _, k := range want {
 		wantSet[k] = true
@@ -137,6 +138,123 @@ func TestAPISessions_FieldNames(t *testing.T) {
 				t.Errorf("会话 %d 出现清单外的字段 %q —— spec 说响应只能有 %v", i, k, want)
 			}
 		}
+	}
+}
+
+// TestAPISessions_Usage 断言 `usage` 的字段名、分段聚合与缓存占比口径。
+func TestAPISessions_Usage(t *testing.T) {
+	e := newConsoleServer(t)
+	e.writeSessionFile(t, projectDirName, "S1",
+		`{"type":"attachment","cwd":"/srv/proj"}`+"\n"+
+			// 同一 startTime 的两条快照：只取最后一条（100/100/600/100，total 900）
+			`{"type":"cost-state","startTime":1000,"modelUsage":{"m":{"inputTokens":50,"outputTokens":50,"cacheReadInputTokens":300,"cacheCreationInputTokens":50}}}`+"\n"+
+			`{"type":"cost-state","startTime":1000,"modelUsage":{"m":{"inputTokens":100,"outputTokens":100,"cacheReadInputTokens":600,"cacheCreationInputTokens":100}}}`+"\n"+
+			// 不同 startTime 的第二段：100/100/100/0（total 300）
+			`{"type":"cost-state","startTime":2000,"modelUsage":{"m":{"inputTokens":100,"outputTokens":100,"cacheReadInputTokens":100,"cacheCreationInputTokens":0}}}`+"\n")
+
+	resp, body := e.do(t, http.MethodGet, "/api/sessions", nil, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("状态 = %d，body = %s", resp.StatusCode, body)
+	}
+	var out struct {
+		Sessions []struct {
+			ID    string         `json:"id"`
+			Usage map[string]any `json:"usage"`
+		} `json:"sessions"`
+	}
+	if err := json.Unmarshal(body, &out); err != nil {
+		t.Fatalf("响应不是合法 JSON: %v\n%s", err, body)
+	}
+	if len(out.Sessions) != 1 {
+		t.Fatalf("会话数 = %d，期望 1", len(out.Sessions))
+	}
+	u := out.Sessions[0].Usage
+	if u == nil {
+		t.Fatalf("usage 不该为 null: %s", body)
+	}
+	wantKeys := []string{"total", "input", "output", "cache_read", "cache_creation", "cache_ratio"}
+	if len(u) != len(wantKeys) {
+		t.Errorf("usage 字段数 = %d，期望 %d：%v", len(u), len(wantKeys), u)
+	}
+	for _, k := range wantKeys {
+		if _, ok := u[k]; !ok {
+			t.Errorf("usage 缺少字段 %q：%v", k, u)
+		}
+	}
+	checkNum := func(key string, want float64) {
+		t.Helper()
+		got, ok := u[key].(float64)
+		if !ok {
+			t.Errorf("usage.%s 不是数字: %v", key, u[key])
+			return
+		}
+		if got != want {
+			t.Errorf("usage.%s = %v，期望 %v", key, got, want)
+		}
+	}
+	checkNum("input", 200)
+	checkNum("output", 200)
+	checkNum("cache_read", 700)
+	checkNum("cache_creation", 100)
+	checkNum("total", 1200)
+	ratio, ok := u["cache_ratio"].(float64)
+	if !ok {
+		t.Fatalf("usage.cache_ratio 不是数字: %v", u["cache_ratio"])
+	}
+	if math.Abs(ratio-800.0/1200.0) > 1e-9 {
+		t.Errorf("usage.cache_ratio = %v，期望 %v", ratio, 800.0/1200.0)
+	}
+}
+
+// TestAPISessions_UsageNullAndZero 断言没有 cost-state → usage 为 null（字段仍在），
+// 全零 cost-state → 对象全零且 cache_ratio 为 null。
+func TestAPISessions_UsageNullAndZero(t *testing.T) {
+	e := newConsoleServer(t)
+	e.writeSessionFile(t, projectDirName, "NONE",
+		`{"type":"attachment","cwd":"/srv/proj"}`+"\n"+
+			`{"type":"assistant","message":{"id":"m1","usage":{"input_tokens":10,"output_tokens":5,"cache_read_input_tokens":2,"cache_creation_input_tokens":0}}}`+"\n")
+	e.writeSessionFile(t, projectDirName, "ZERO",
+		`{"type":"cost-state","startTime":1000,"modelUsage":{"m":{"inputTokens":0,"outputTokens":0,"cacheReadInputTokens":0,"cacheCreationInputTokens":0}}}`+"\n")
+
+	resp, body := e.do(t, http.MethodGet, "/api/sessions", nil, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("状态 = %d，body = %s", resp.StatusCode, body)
+	}
+	var out struct {
+		Sessions []map[string]any `json:"sessions"`
+	}
+	if err := json.Unmarshal(body, &out); err != nil {
+		t.Fatalf("响应不是合法 JSON: %v\n%s", err, body)
+	}
+	byID := map[string]map[string]any{}
+	for _, s := range out.Sessions {
+		byID[s["id"].(string)] = s
+	}
+	none, ok := byID["NONE"]
+	if !ok {
+		t.Fatalf("没有 NONE 会话：%s", body)
+	}
+	v, present := none["usage"]
+	if !present {
+		t.Errorf("NONE 缺少 usage 字段：%v", none)
+	}
+	if v != nil {
+		t.Errorf("没有 cost-state 时 usage 应为 null，实际 %v", v)
+	}
+
+	zero, ok := byID["ZERO"]
+	if !ok {
+		t.Fatalf("没有 ZERO 会话：%s", body)
+	}
+	zu, ok := zero["usage"].(map[string]any)
+	if !ok {
+		t.Fatalf("全零 cost-state 的 usage 应为对象，实际 %v", zero["usage"])
+	}
+	if zu["total"].(float64) != 0 {
+		t.Errorf("total = %v，期望 0", zu["total"])
+	}
+	if zu["cache_ratio"] != nil {
+		t.Errorf("total=0 时 cache_ratio 应为 null，实际 %v", zu["cache_ratio"])
 	}
 }
 

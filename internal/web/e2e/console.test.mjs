@@ -40,6 +40,9 @@ let browser;
 let page;
 /* lastDialog 是最近一次确认框的内容（给断言用）。 */
 let lastDialog = '';
+/* dialogDecision 控制下一次确认框的动作（默认 accept）。
+ * 取消确认的用例把它设为 'dismiss'，handler 用一次后自动复位。 */
+let dialogDecision = 'accept';
 
 /* ------------------------------------------------------------------------ */
 /* 错误收集                                                                 */
@@ -252,7 +255,13 @@ before(async () => {
   /* confirm 一律放行（破坏性流程要真跑），同时把内容记下来给断言用。
    * 只能有**一个** dialog handler —— 两个 handler 会抢同一个 dialog
    * ("Cannot accept dialog which is already handled")。 */
-  page.on('dialog', (d) => { lastDialog = d.message(); d.accept().catch(() => {}); });
+  page.on('dialog', (d) => {
+    lastDialog = d.message();
+    const action = dialogDecision;
+    dialogDecision = 'accept';
+    if (action === 'dismiss') { d.dismiss().catch(() => {}); }
+    else { d.accept().catch(() => {}); }
+  });
 
   initialResp = await page.goto(BASE + '/ui?token=' + TOKEN, { waitUntil: 'networkidle' });
 
@@ -2150,6 +2159,147 @@ test('会话视图：Windows 路径在左栏、右侧项目列与标题行都按
 
     assertNoErrors('Windows 路径省略展示');
   } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/* ------------------------------------------------------------------------ */
+/* 会话用量列与行内删除（web-session-usage-delete）                           */
+/* ------------------------------------------------------------------------ */
+
+test('会话视图：用量列（含 — 占位）与行内删除，两个视图同步', { skip: !PROJECTS_DIR }, async () => {
+  resetErrors();
+  await gotoView('sessions');
+
+  /* 先归位到「全部」—— 用例共享页面，前一个用例可能停在项目视图 */
+  await click((await page.$$('#sidebar .side-item'))[0], '左栏「全部」');
+  await page.waitForTimeout(200);
+
+  const projDir = '-e2e-usage-delete';
+  const cwd = '/tmp/e2e-usage-delete';
+  const dir = path.join(PROJECTS_DIR, projDir);
+  fs.mkdirSync(dir, { recursive: true });
+  const idA = 'e2e-usage-a';
+  const idB = 'e2e-usage-b';
+  const idGone = 'e2e-usage-gone';
+  const attach = JSON.stringify({ type: 'attachment', cwd }) + '\n';
+  /* idA：cost-state 给 total=900、cache_ratio=700/900≈0.7778 → "900 (77.8%)" */
+  fs.writeFileSync(path.join(dir, idA + '.jsonl'),
+    attach +
+    JSON.stringify({
+      type: 'cost-state', startTime: 1000,
+      modelUsage: { m: { inputTokens: 100, outputTokens: 100, cacheReadInputTokens: 600, cacheCreationInputTokens: 100 } }
+    }) + '\n');
+  /* idB：没有 cost-state → usage null → 显示「—」 */
+  fs.writeFileSync(path.join(dir, idB + '.jsonl'), attach);
+  /* idGone：稍后从磁盘删掉，用来测 404 分支 */
+  fs.writeFileSync(path.join(dir, idGone + '.jsonl'), attach);
+
+  dialogDecision = 'accept';
+  try {
+    await click(page.locator('#view-sessions .toolbar button', { hasText: '刷新' }), '刷新');
+    await page.waitForFunction((id) => {
+      return [...document.querySelectorAll('#view-sessions tbody td.mono')]
+        .some((e) => e.textContent.trim() === id);
+    }, idA, { timeout: 15000, polling: 100 });
+
+    const tableSel = '#view-sessions table.session-table:not(.trash-table)';
+    /* findRow 按会话 id 找行，返回 **Locator**（ElementHandle 没有 .locator）。 */
+    const findRow = async (id) => {
+      const rows = page.locator(tableSel + ' tbody tr');
+      const n = await rows.count();
+      for (let i = 0; i < n; i++) {
+        const r = rows.nth(i);
+        const mono = ((await r.locator('td.mono').textContent().catch(() => '')) || '').trim();
+        if (mono === id) { return r; }
+      }
+      return null;
+    };
+
+    /* ① 全部视图：表头有「用量」「操作」；用量文本与占位符正确 */
+    const usageCol = await colIndex(tableSel, '用量');
+    const actCol = await colIndex(tableSel, '操作');
+
+    const rowA = await findRow(idA);
+    assert.ok(rowA, '全部视图里找不到会话 ' + idA);
+    const cellsA = await rowA.locator('td').allTextContents();
+    assert.equal((cellsA[usageCol] || '').trim(), '900 (77.8%)',
+      '用量列文本不对：' + cellsA[usageCol]);
+    assert.equal(await rowA.locator('td').nth(usageCol).getAttribute('title'),
+      '输入 100 · 输出 100 · 缓存读 600 · 缓存写 100', '用量列悬停分项不对');
+
+    const rowB = await findRow(idB);
+    assert.ok(rowB, '全部视图里找不到会话 ' + idB);
+    const cellsB = await rowB.locator('td').allTextContents();
+    assert.equal((cellsB[usageCol] || '').trim(), '—', '无用量时应显示占位符 —：' + cellsB[usageCol]);
+
+    /* ② 单个项目视图：两列同样存在，用量文本一致 */
+    const api = await getJSON('/api/sessions');
+    const sessA = api.sessions.find((s) => s.id === idA);
+    assert.ok(sessA, 'API 里找不到 ' + idA);
+    await click(page.locator('#sidebar .side-item[data-project-id="' + sessA.project + '"]'), '左栏项目');
+    await page.waitForTimeout(400);
+
+    const head2 = await page.$$eval(tableSel + ' thead th', (ths) => ths.map((t) => t.textContent.trim()));
+    assert.ok(head2.includes('用量'), '单项目视图缺少「用量」列：' + head2.join('/'));
+    assert.ok(head2.includes('操作'), '单项目视图缺少「操作」列：' + head2.join('/'));
+    assert.ok(!head2.includes('项目'), '单项目视图不该有「项目」列：' + head2.join('/'));
+    const usageCol2 = await colIndex(tableSel, '用量');
+    const rowA2 = await findRow(idA);
+    assert.ok(rowA2, '单项目视图里找不到会话 ' + idA);
+    const cellsA2 = await rowA2.locator('td').allTextContents();
+    assert.equal((cellsA2[usageCol2] || '').trim(), '900 (77.8%)', '单项目视图用量列文本不对');
+
+    /* ③ 取消确认：不删、不发请求 */
+    dialogDecision = 'dismiss';
+    lastDialog = '';
+    await click(rowA2.locator('td.w-act button'), '行内删除（取消）');
+    await page.waitForTimeout(400);
+    assert.ok(lastDialog.includes(idA), '确认框没写明要删哪个会话：' + lastDialog);
+    assert.ok(lastDialog.includes('7 天'), '确认框没说明 7 天内可恢复：' + lastDialog);
+    let cur = await getJSON('/api/sessions');
+    assert.ok(cur.sessions.some((s) => s.id === idA), '取消确认后会话被删了');
+    assert.ok(await findRow(idA), '取消确认后行不该消失');
+
+    /* ④ 确认删除：进回收站、列表与回收站刷新 */
+    dialogDecision = 'accept';
+    lastDialog = '';
+    const rowA3 = await findRow(idA);
+    await click(rowA3.locator('td.w-act button'), '行内删除（确认）');
+    await page.waitForFunction(() => {
+      const s = document.getElementById('sessions-status');
+      return s && /已移到回收站/.test(s.textContent || '');
+    }, null, { timeout: 15000, polling: 100 });
+    await waitSidebarSynced();
+
+    cur = await getJSON('/api/sessions');
+    assert.ok(!cur.sessions.some((s) => s.id === idA), '确认后会话还在列表里');
+    assert.ok(!(await findRow(idA)), '确认后行还在表格里');
+    const trash = await getJSON('/api/sessions/trash');
+    assert.ok(trash.entries.some((e) => e.session_id === idA), '会话没进回收站');
+
+    /* ⑤ 会话已不存在（404）：状态行要报事实而不是成功 */
+    fs.unlinkSync(path.join(dir, idGone + '.jsonl'));
+    const rowGone = await findRow(idGone);
+    assert.ok(rowGone, '找不到用来测 404 的行 ' + idGone);
+    dialogDecision = 'accept';
+    /* 这次**故意**触发 404 —— 不用 click helper（它会断言无新增错误）；
+       只断言新增错误就是那一条 404，然后清掉，让最终 assertNoErrors 查其余。 */
+    const errBefore = errors.length;
+    await rowGone.locator('td.w-act button').click();
+    await page.waitForFunction(() => {
+      const s = document.getElementById('sessions-status');
+      return s && /已经不在了/.test(s.textContent || '');
+    }, null, { timeout: 15000, polling: 100 });
+    await waitSidebarSynced();
+    const newErrs = errors.slice(errBefore);
+    assert.ok(newErrs.length > 0 && newErrs.every((e) => /404/.test(e)),
+      '预期只出现 404，实际：' + newErrs.join(' | '));
+    errors.length = errBefore;
+
+    assertNoErrors('会话用量列与行内删除');
+  } finally {
+    dialogDecision = 'accept';
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

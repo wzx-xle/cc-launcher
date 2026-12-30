@@ -22,6 +22,8 @@
     trash: [],
     /* selected 是选择集，key = project + '/' + id。 */
     selected: {},
+    /* deleting 是正在删除中的会话（防连点重复发 DELETE）。 */
+    deleting: {},
     /* projectFilter 是当前聚焦的项目 ID（空 = 全部）。 */
     projectFilter: '',
     /* sort 是当前排序键（服务端排序）。 */
@@ -294,6 +296,33 @@
   /* fmtSelection 汇总条的文字 → "已选 3 项 · 44.9 MB"。 */
   function fmtSelection(count, bytes) {
     return '已选 ' + count + ' 项 · ' + fmtSize(bytes);
+  }
+
+  /* fmtUsage 格式化会话用量 → "83.7M (98.8%)"。
+   *
+   * 复用 usageformat.js（与用量视图同一套进位与占位符规则）——两份实现
+   * 必然漂移。没有用量或总量为零时显示「—」：零总量不是"0%"，是"这一格
+   * 没有数据"（与 usageformat 的 cacheRatioText 约定一致）。
+   */
+  function fmtUsage(u) {
+    var uf = window.CCL && window.CCL.usageFormat;
+    if (!uf || !u) { return '—'; }
+    var total = uf.totalTokens(u);
+    if (total === 0) { return '—'; }
+    return uf.fmtCompact(total) + ' (' + uf.cacheRatioText(u) + ')';
+  }
+
+  /* usageTitle 返回用量单元格的悬停分项文字。
+   *
+   * 没有用量或总量为零时返回空串（不挂 title）。
+   */
+  function usageTitle(u) {
+    var uf = window.CCL && window.CCL.usageFormat;
+    if (!uf || !u || uf.totalTokens(u) === 0) { return ''; }
+    return '输入 ' + uf.fmtCompact(u.input || 0) +
+      ' · 输出 ' + uf.fmtCompact(u.output || 0) +
+      ' · 缓存读 ' + uf.fmtCompact(u.cache_read || 0) +
+      ' · 缓存写 ' + uf.fmtCompact(u.cache_creation || 0);
   }
 
   /* ------------------------------------------------------------------ */
@@ -583,8 +612,9 @@
   function renderTable(sessions, seq) {
     var wrap = el('div', 'table-wrap');
     var table = document.createElement('table');
-    /* session-table：与回收站表**共用一套列宽**（style.css 的 .w-*），
-     * 两张表的同名列严格对齐。 */
+    /* session-table：与回收站表**共用一套列宽**（style.css 的 .w-*）。
+     * 本表有「用量」列（体积之后）与「操作」列（末尾）；回收站表本次
+     * 不加用量列，所以两张表从「用量」列之后**不再逐列对齐**。 */
     table.className = 'session-table';
 
     var thead = document.createElement('thead');
@@ -611,9 +641,11 @@
      * baseCols 的注释（两张表共用同一条）。 */
     baseCols().concat([
       { key: 'size', label: '体积', num: true, w: 'w-size' },
+      { key: null, label: '用量', num: true, w: 'w-usage' },
       { key: null, label: '开始时间', num: true, w: 'w-time' },
       { key: 'mod_time', label: '最后修改', num: true, w: 'w-time' },
-      { key: null, label: 'id' }
+      { key: null, label: 'id' },
+      { key: null, label: '操作', w: 'w-act' }
     ]).forEach(function (col) {
       var th = document.createElement('th');
       /* 数值列的表头也右对齐 —— 否则表头左、数据右，列对不齐 */
@@ -663,9 +695,25 @@
       tr.appendChild(el('td', 'cell-title w-title', s.title || '—'));
 
       tr.appendChild(el('td', 'num w-size', fmtSize(s.size)));
+
+      /* 用量：总词元（缓存占比）；没有 cost-state 记录时是「—」。 */
+      var tdUsage = el('td', 'num w-usage', fmtUsage(s.usage));
+      var usageTip = usageTitle(s.usage);
+      if (usageTip) { tdUsage.title = usageTip; }
+      tr.appendChild(tdUsage);
+
       tr.appendChild(el('td', 'num w-time', s.start_time ? fmtDateTime(s.start_time) : '—'));
       tr.appendChild(el('td', 'num w-time', fmtWhen(s.mod_time)));
       tr.appendChild(el('td', 'mono', s.id));
+
+      /* 操作：单行删除（确认后进回收站）。 */
+      var tdAct = el('td', 'w-act');
+      var delBtn = el('button', 'btn ghost', '删除');
+      delBtn.type = 'button';
+      delBtn.disabled = !!state.deleting[key];
+      delBtn.addEventListener('click', function () { doDeleteOne(s); });
+      tdAct.appendChild(delBtn);
+      tr.appendChild(tdAct);
       tbody.appendChild(tr);
     });
     table.appendChild(tbody);
@@ -752,12 +800,13 @@
 
     var wrap = el('div', 'table-wrap');
     var table = document.createElement('table');
-    /* 与会话表**共用一套列宽**（style.css 的 .w-*）→ 两张表的同名列严格对齐 */
+    /* 与会话表**共用一套列宽**（style.css 的 .w-*）。本表**没有用量列**，
+     * 所以从「用量」列之后与会话表不再逐列对齐（有意为之）。 */
     table.className = 'session-table trash-table';
     var thead = document.createElement('thead');
     var hrow = document.createElement('tr');
-    /* 列与**会话表一一对应**（标题 / 项目 / 体积 / 开始时间 / 最后修改 / id），
-     * 再加"删除时间"与操作。
+    /* 列与会话表大致对应（标题 / 项目 / 体积 / 开始时间 / 最后修改 / id），
+     * 但**没有「用量」列**，再加"删除时间"与操作。
      *
      * 「开始时间」来自**内容**（会话第一条带 timestamp 的记录），「最后修改」来自
      * **文件系统的 mtime** —— 两者来源不同，删进回收站后都留着。 */
@@ -767,7 +816,7 @@
      * 「项目」列的规则与**会话表一致**（同一套规则，见 baseCols）。 */
     /* 回收站表没有勾选框 → 勾选列是**空的**（只占宽，跟会话表对齐）。
      *
-     * 列顺序：〔空勾选列〕| [项目] | 标题 | 体积 | … —— 与会话表同构。 */
+     * 列顺序：〔空勾选列〕| [项目] | 标题 | 体积 | …（无用量列） */
     var cols = [{ label: '', w: 'w-check' }];
     baseCols().forEach(function (c) {
       cols.push({ label: c.label, w: c.w, num: c.num });
@@ -862,6 +911,44 @@
     if (!host) { return; }
     host.className = 'hint' + (kind === 'err' ? ' err' : (kind === 'ok' ? ' ok' : ''));
     host.textContent = text || '';
+  }
+
+  /* doDeleteOne 删除单条会话（行内「操作」列的删除按钮）。
+   *
+   * 确认后调用既有单会话删除接口（进回收站）；成功后刷新索引与回收站。
+   * 404 说明会话已经不在了 —— 报出事实而不是"成功"。
+   *
+   * **不能用 renderSeq 守门**：删除大文件要几百毫秒到 1 秒，期间只要页面
+   * 发生一次重渲染（并行的 loadTrash 返回、用户点排序 / 刷新 / 切换项目），
+   * renderSeq 就会变；若在回调里 `seq !== renderSeq` 直接 return，索引与
+   * 回收站都不刷新、状态行也不写，被删的行还留在表格里。
+   * 刷新与状态更新是无条件的；连点由 state.deleting 拦住。
+   */
+  function doDeleteOne(s) {
+    var key = selKey(s.project, s.id);
+    if (state.deleting[key]) { return; }
+    var name = s.title || s.id;
+    if (!window.confirm('把会话「' + name + '」移到回收站？\n内容会在回收站里保留 7 天，期间可以恢复。')) {
+      return;
+    }
+    state.deleting[key] = true;
+    window.CCL.api.send('DELETE',
+      '/api/sessions/p/' + encodeURIComponent(s.project) + '/' + encodeURIComponent(s.id), {})
+      .then(function () {
+        delete state.deleting[key];
+        delete state.selected[key];
+        setStatus('已移到回收站。', 'ok');
+        return loadIndex(true).then(loadTrash);
+      })
+      .catch(function (e) {
+        delete state.deleting[key];
+        if (e.status === 404) {
+          setStatus('「' + name + '」已经不在了（可能刚被别人删掉）。', 'err');
+          return loadIndex(true).then(loadTrash);
+        }
+        setStatus('删除失败：' + e.message, 'err');
+        render();
+      });
   }
 
   /* doDeleteSelected 把选中的会话移到回收站。 */
@@ -1045,6 +1132,8 @@
     fmtSize: fmtSize,
     fmtAgo: fmtAgo,
     fmtSelection: fmtSelection,
+    fmtUsage: fmtUsage,
+    usageTitle: usageTitle,
     selKey: selKey,
     ellipsisPath: ellipsisPath,
     ellipsisPathToWidth: ellipsisPathToWidth,

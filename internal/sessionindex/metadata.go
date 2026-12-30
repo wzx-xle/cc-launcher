@@ -13,20 +13,31 @@ import (
 // recordTypeAITitle 是"带标题的记录"的 type 值。
 const recordTypeAITitle = "ai-title"
 
-// readMetadata 从会话记录文件里取白名单元数据（cwd / 标题），填进 sess。
+// recordTypeCostState 是"累计用量记录"的 type 值。
+const recordTypeCostState = "cost-state"
+
+// readMetadata 从会话记录文件里取白名单元数据（cwd / 标题 / 开始时间 / 用量），填进 sess。
 //
 // # 逐行读 + 行级预筛
 //
 // 文件动辄几十 MB（实测最大 44.9 MB），**不能**整file读进内存，也不能
-// "读前 N KB"——`ai-title` 的字节偏移中位是 192 KB、最大 5 MB，读头部拿不到。
+// "读前 N KB"——`ai-title` 的字节偏移中位是 192 KB、最大 5 MB，读头部拿不到；
+// `cost-state` 也可能出现在任意位置。
 //
 // 所以：逐行流式读，**只对可能携带白名单字段的行做 JSON 解析**，其余行只做
 // 字节匹配就跳过。
 //
-// # 命中即停
+// # 必须读到文件尾
 //
-// `ai-title` 命中即停（不再往下读）；cwd 几乎第一条就命中（实测每个文件第一
-// 条带 cwd 的记录 100% 是 `attachment`），取到就不再为它解析别的行。
+// `cost-state` 记录可能出现在任意位置（标题之后也要继续扫），所以不再
+// "标题命中即停"。元数据字段（cwd / 标题 / 开始时间）各自命中后就不再解析
+// 它们，后面的行只找 `cost-state`。
+//
+// # 用量聚合
+//
+// `cost-state` 的 `modelUsage` 是累计快照：同一 `startTime` 下的多条记录
+// 是同一段会话的更新（取最后一条）；恢复 / 压缩会开启新的 `startTime` 段
+// （各段相加）。
 func readMetadata(path string, sess *Session) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -45,63 +56,111 @@ func readMetadata(path string, sess *Session) {
 	// （那条 attachment）。找到之后就不再找了 —— 否则每条带 timestamp 的记录
 	// 都要解析（行级预筛会失效，慢一个数量级）。
 	needStart := true
+	acc := &usageAccumulator{byStart: map[int64]Usage{}}
 	for {
 		line, readErr := br.ReadBytes('\n')
 		if len(line) > 0 {
-			extractFields(line, sess, needStart)
+			extractFields(line, sess, needStart, acc)
 			if !sess.StartTime.IsZero() {
 				needStart = false
-			}
-			if sess.Title != "" {
-				// ai-title 命中即停。
-				return
 			}
 		}
 		if readErr != nil {
 			// io.EOF 或读失败 → 到此为止。**已取到的字段保留**。
-			return
+			break
 		}
 	}
+
+	if !acc.seen {
+		return
+	}
+	total := acc.noStart
+	for _, u := range acc.byStart {
+		total.Input += u.Input
+		total.Output += u.Output
+		total.CacheRead += u.CacheRead
+		total.CacheCreation += u.CacheCreation
+	}
+	sess.Usage = &total
 }
 
-// extractFields 从一行 JSON 里取白名单字段，填进 sess。
+// usageAccumulator 汇总 `cost-state` 记录的用量。
+//
+// `byStart` 按 startTime 分段（同段后一条覆盖前一条）；`startTime` 缺失或
+// 类型不对的记录没有段键可用，**不能都塞进 key 0**（会互相覆盖、少算），
+// 单独累加进 `noStart`。`seen` 区分「没有 cost-state」与「有但全零」。
+type usageAccumulator struct {
+	byStart map[int64]Usage
+	noStart Usage
+	seen    bool
+}
+
+// add 记入一条 cost-state 记录；start 为 nil 表示 startTime 缺失/类型不对。
+func (a *usageAccumulator) add(start *int64, u Usage) {
+	a.seen = true
+	if start == nil {
+		a.noStart.Input += u.Input
+		a.noStart.Output += u.Output
+		a.noStart.CacheRead += u.CacheRead
+		a.noStart.CacheCreation += u.CacheCreation
+		return
+	}
+	a.byStart[*start] = u
+}
+
+// modelUsage 是 `cost-state` 的 `modelUsage.<model>` 里**白名单部分**。
+//
+// 只解码四个词元计数 —— `costUSD` / `thinkingTokens` 等其余字段不读。
+type modelUsage struct {
+	InputTokens              int64 `json:"inputTokens"`
+	OutputTokens             int64 `json:"outputTokens"`
+	CacheReadInputTokens     int64 `json:"cacheReadInputTokens"`
+	CacheCreationInputTokens int64 `json:"cacheCreationInputTokens"`
+}
+
+// extractFields 从一行 JSON 里取白名单字段，填进 sess / 累计用量。
 //
 // # 字段级白名单
 //
 //   - `cwd` —— **任何**记录类型都允许取（真实数据里第一条带 cwd 的记录
 //     100% 是 `attachment`；按记录类型过滤会让 cwd 永远取不到）
 //   - `aiTitle` —— **只有** `type == "ai-title"` 的记录才取
+//   - `timestamp` —— 只取第一条（作为开始时间）
+//   - `cost-state` 的 `startTime` 与 `modelUsage` —— **只有**
+//     `type == "cost-state"` 的记录才累计
 //
 // 其余字段一律**跳过**（token 流不物化）——`message` / `lastPrompt` /
-// `cost-state` 的内容因此从不进内存。
+// `costUSD` 的内容因此从不进内存。
 //
 // # 两遍扫描的用意
 //
 // `aiTitle` 的取用**取决于同一对象里的 `type`**，而 jsonlscan 的回调只看得到
 // 字段名、看不到已解码的值 → 想"看 type 再决定要不要 aiTitle"只能扫两遍：
 //
-//  1. 第一遍：取 `cwd` + `type`（`type` 只在**这行可能有 aiTitle** 时才取）
+//  1. 第一遍：取 `cwd` + `type`（`type` 只在**这行可能有 aiTitle / cost-state** 时才取）
 //  2. 第二遍：**只有** type 是 `ai-title` 时才取 `aiTitle`
 //
 // 代价：ai-title 记录被解析两次（每个文件至多一条），可忽略。
-func extractFields(line []byte, sess *Session, wantStart bool) {
+func extractFields(line []byte, sess *Session, wantStart bool, acc *usageAccumulator) {
 	needCwd := sess.Cwd == ""
 	needTitle := sess.Title == ""
 	needStart := wantStart && sess.StartTime.IsZero()
-	if !needCwd && !needTitle && !needStart {
-		return
-	}
 
 	// 行级预筛：只有可能携带白名单字段的行才做 JSON 解析。
 	//
-	// 匹配的是**带引号的键名**：`"cwd"` / `"aiTitle"`。合法 JSON 里字符串值中
-	// 的引号会被转义成 `\"`，不会凑成 `"cwd"` → 不会误命中。
-	// （Claude Code 写出的键名是纯 ASCII，不会转义。）
+	// 元数据字段匹配的是**带引号的键名**：`"cwd"` / `"aiTitle"` / `"timestamp"`。
+	// 合法 JSON 里字符串值中的引号会被转义成 `\"`，不会凑成这些字节序列
+	// → 不会误命中。（Claude Code 写出的键名是纯 ASCII，不会转义。）
 	hasCwd := needCwd && bytes.Contains(line, []byte(`"cwd"`))
 	hasTitle := needTitle && bytes.Contains(line, []byte(`"aiTitle"`))
 	// 开始时间：只在**还没找到**时才把带 timestamp 的行纳入解析范围。
 	hasStart := needStart && bytes.Contains(line, []byte(`"timestamp"`))
-	if !hasCwd && !hasTitle && !hasStart {
+	// 用量：匹配的是 `"type":"cost-state"` 这个**键值对**，不是单独的
+	// `"cost-state"` 字面量 —— 否则内容里引用这个词的大 tool 输出行也会被
+	// 完整解析一遍（几 MB 的行每轮索引重建都要走 token 流）。
+	hasCostState := bytes.Contains(line, []byte(`"type":"cost-state"`)) ||
+		bytes.Contains(line, []byte(`"type": "cost-state"`))
+	if !hasCwd && !hasTitle && !hasStart && !hasCostState {
 		return
 	}
 
@@ -110,14 +169,24 @@ func extractFields(line []byte, sess *Session, wantStart bool) {
 	err := jsonlscan.ScanObject(dec, func(key string) (any, error) {
 		switch key {
 		case "cwd":
-			return &rec.Cwd, nil
+			if hasCwd {
+				return &rec.Cwd, nil
+			}
 		case "type":
-			if hasTitle {
+			if hasTitle || hasCostState {
 				return &rec.Type, nil
 			}
 		case "timestamp":
 			if hasStart {
 				return &rec.Timestamp, nil
+			}
+		case "startTime":
+			if hasCostState {
+				return &rec.StartTime, nil
+			}
+		case "modelUsage":
+			if hasCostState {
+				return &rec.ModelUsage, nil
 			}
 		}
 		return nil, nil
@@ -139,6 +208,18 @@ func extractFields(line []byte, sess *Session, wantStart bool) {
 		}
 	}
 
+	// 用量：只认 `type == "cost-state"` 的记录；同一 startTime 后一条覆盖前一条。
+	if hasCostState && rec.Type == recordTypeCostState {
+		u := Usage{}
+		for _, m := range rec.ModelUsage {
+			u.Input += m.InputTokens
+			u.Output += m.OutputTokens
+			u.CacheRead += m.CacheReadInputTokens
+			u.CacheCreation += m.CacheCreationInputTokens
+		}
+		acc.add(rec.StartTime, u)
+	}
+
 	if !hasTitle || rec.Type != recordTypeAITitle {
 		return
 	}
@@ -158,10 +239,12 @@ func extractFields(line []byte, sess *Session, wantStart bool) {
 
 // record 是一条会话记录的**白名单部分**。
 //
-// 只有三个字段——其余内容不进内存。
+// 只有这些字段——其余内容不进内存。
 type record struct {
-	Type      string
-	Cwd       string
-	Title     string
-	Timestamp string
+	Type       string
+	Cwd        string
+	Title      string
+	Timestamp  string
+	StartTime  *int64
+	ModelUsage map[string]modelUsage
 }
