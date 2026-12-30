@@ -473,7 +473,12 @@ func (c *CLI) newProvider(positional, typeName string) error {
 	if name == "" {
 		return fmt.Errorf("提供商名称不能为空")
 	}
-	if c.providers.Exists(name) {
+	// 重名检查同时看活跃与归档：在问模板/凭证之前就报错，别让用户答完一堆
+	// 问题后才在写盘那一步失败。
+	if _, archived, exists := c.providers.Resolve(name); exists {
+		if archived {
+			return fmt.Errorf("提供商 %q 已存在（同名配置在归档中，请先恢复或删除归档项）", name)
+		}
 		return fmt.Errorf("提供商 %q 已存在", name)
 	}
 

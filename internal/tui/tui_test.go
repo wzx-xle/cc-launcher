@@ -386,3 +386,58 @@ func TestRenderModeView_DescriptionStillRendered(t *testing.T) {
 		t.Errorf("View should contain em-dash '—' prefix for description, got:\n%s", view)
 	}
 }
+
+// ─── provider-archive：归档项不出现在选择列表 / 预选不匹配任何行 ───
+
+func TestRun_EmptyProviders_ErrorMentionsArchived(t *testing.T) {
+	_, err := Run(nil, "", "manual", "", "/wd")
+	if err == nil {
+		t.Fatal("Run() with empty providers should return error")
+	}
+	if !strings.Contains(err.Error(), "已归档") {
+		t.Errorf("error = %v, want mention of archived providers", err)
+	}
+}
+
+func TestTUI_ArchivedProviderNotInList(t *testing.T) {
+	dir := t.TempDir()
+	pm := provider.NewManager(dir)
+	if err := pm.CreateWithEnv("active", map[string]any{"ANTHROPIC_AUTH_TOKEN": "sk-a"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := pm.CreateWithEnv("old", map[string]any{"ANTHROPIC_AUTH_TOKEN": "sk-o"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := pm.Archive("old"); err != nil {
+		t.Fatal(err)
+	}
+	list, err := pm.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := newModel(list, "", "manual", "", "/wd")
+	view := m.View()
+	if !strings.Contains(view, "active") {
+		t.Errorf("View should show active provider, got:\n%s", view)
+	}
+	if strings.Contains(view, "old") {
+		t.Errorf("View should NOT show archived provider old, got:\n%s", view)
+	}
+}
+
+func TestRenderProviderView_PreSelectedArchivedNoMarker(t *testing.T) {
+	providers := []provider.Info{
+		{Name: "anthropic"},
+		{Name: "deepseek"},
+	}
+	// 预选指向已归档（不在 providers 里）的 provider → 不应有任何行带预选 [*]；
+	// 只有 cursor（anthropic，index 0）一个 [*]。
+	m := newModel(providers, "archived-old", "manual", "", "/wd")
+	view := m.View()
+	if got := strings.Count(view, "[*]"); got != 1 {
+		t.Errorf("View [*] count = %d, want 1 (cursor only, no pre-selected row)", got)
+	}
+	if !strings.Contains(view, "[ ]") {
+		t.Errorf("View should contain '[ ]' for non-cursor row")
+	}
+}

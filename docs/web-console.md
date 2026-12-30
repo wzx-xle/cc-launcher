@@ -10,7 +10,7 @@
 | 视图 | 能干什么 |
 |---|---|
 | **用量** | 原看板页：词元统计（**不含 cost** —— 第三方模型的 cost 折算不准，不展示） |
-| **提供商** | 在线编辑 provider 配置、查看与按需刷新额度 |
+| **提供商** | 在线编辑 provider 配置、查看与按需刷新额度；归档 / 恢复 provider |
 | **Claude** | 在线编辑用户级的 `~/.claude/settings.json` 与 `~/.claude/CLAUDE.md` |
 | **会话** | 列出 Claude Code 的历史会话，按会话 / 整项目 / 时间阈值删除（**进回收站**） |
 
@@ -18,12 +18,12 @@
 
 | 能改 | 不能改（**故意的**） |
 |---|---|
-| `~/.cc-launcher/providers/*.json` | `~/.claude.json` —— Claude Code 每次会话都在写它，乐观锁会一直撞；它是状态不是配置；里面还有 OAuth 账号信息与主机指纹 |
+| `~/.cc-launcher/providers/*.json`（含 `archived/` 归档子目录） | `~/.claude.json` —— Claude Code 每次会话都在写它，乐观锁会一直撞；它是状态不是配置；里面还有 OAuth 账号信息与主机指纹 |
 | `~/.claude/settings.json` | 任何**项目级**配置 —— 网页挂在 daemon 里是全局的，不知道"当前项目"是哪个；项目文件跟着 git 走，在网页上改容易和 git 打架 |
 | `~/.claude/CLAUDE.md` | 用户级 `commands/` / `skills/` —— 偶尔才加一个，先不做 |
 | `~/.claude/projects/**` 下的**会话记录**（删，不改） | 会话记录的**内容** —— 会话视图只列出与删除，**不提供编辑器**（它们是聊天记录，不是配置） |
 
-改 provider 时可以新建（选模板起个 JSON 骨架）、复制、删除；额度卡上可以**手动刷新**
+改 provider 时可以新建（选模板起个 JSON 骨架）、复制、归档 / 恢复、删除；额度卡上可以**手动刷新**
 （联网查一次）。
 
 ## 会话视图
@@ -91,7 +91,7 @@
 │ [▓▓▓▓▓▓░░░░] 59%  -> 11/10 23:12                 │
 │ 28 秒前采集                                      │
 │                                                  │
-│ JSON              [保存] [复制] [删除]            │  ← 保存排最前
+│ JSON              [保存] [复制] [归档] [删除]      │  ← 保存排最前；归档紧挨删除之前
 │ ┌──────────────────────────────────────────────┐ │
 │ │ { "order": 10, "note": "MiniMax-M3", …       │ │
 │ │                                              │ │
@@ -415,7 +415,66 @@ serve 只刷新**最近有活动**的 provider（活动信号来自 OTel，Claud
 | `CLAUDE.md` | 下次启动 Claude Code |
 
 删 provider 时会连带清掉额度数据文件里它的条目 —— 不然删掉的 provider 还留着
-额度数据，看着像"这个 provider 还在用"。
+额度数据，看着像"这个 provider 还在用"。**归档**则保留额度条目（见下节）。
+
+## 提供商归档（`provider-archive` change）
+
+不再使用但舍不得删的 provider 可以**归档**：配置原样保留，但退出选择列表。
+
+### 存储布局
+
+- 归档目录：`~/.cc-launcher/providers/archived/`；归档 = 把 `<name>.json` **移动**进去
+  （`os.Rename`，字节不变、JSONC 注释与权限保留），恢复 = 移回 `~/.cc-launcher/providers/`。
+- 不覆盖已有文件：归档目标已存在 / 恢复目标已存在都返回冲突（409），两个文件都不动。
+- **名字跨「活跃 + 归档」唯一**：创建、复制遇到归档里已有的同名也会拒绝（409，文案提示
+  同名配置在归档中）；`ccl provider --new` 同样拒绝。
+- 手工把同名文件同时放进活跃与归档目录（绕过 ccl）：`Resolve` 优先活跃、列表只报活跃项，
+  归档那份被遮蔽；属未支持状态，不自动修复。
+
+### 选择列表与 CLI
+
+- `Manager.List()` 只返回活跃 provider：TUI 选择列表、`ccl provider --list` 都看不到归档项；
+  `ccl provider <name>` 切换、`ccl provider validate <name>` 对归档项报「不存在」。
+- 不提供 CLI 归档 / 恢复命令（只做 web 控制台入口）；`ccl provider --delete` 仍只删活跃项。
+- `state.json` 的 `active_provider` / `dir_bindings` **不改写**：归档可逆，恢复后绑定继续生效；
+  绑定指向归档项的目录在 TUI 里没有预选标记（cursor 落到第一项）。
+- 归档正在使用的 provider：已启动的 Claude Code 会话继续可用（`--settings` 已交付），
+  但 daemon 的 `/ccl/quota?provider=`、`ccl quota` 立刻按「未配置」返回 404 / 不存在 →
+  状态栏额度消失，直到恢复或换 provider。
+
+### Web 控制台
+
+- 左栏：活跃项在前、归档项在后；归档项名称后带后缀 `[已归档]`。
+- 标题行按钮：活跃项 `保存 / 复制 / 归档 / 删除`；归档项 `保存 / 复制 / 恢复 / 删除`
+  （归档 / 恢复紧挨删除之前，保存排最前）。
+- 归档前弹确认框（说明文件移入 `archived/`；编辑器有未保存改动时额外提示改动会丢失）；
+  恢复直接生效。失败时在标题行显示 `归档失败：…` / `恢复失败：…`，选中项不变。
+- 归档项仍可查看、编辑、复制、删除：读写落到 `archived/<name>.json`，沿用乐观锁 / schema 校验 /
+  备份 / 原子写；页面标题路径显示 `~/.cc-launcher/providers/archived/<name>.json`。
+- 归档项的额度卡 / 用量卡不发起请求、不显示刷新按钮，显示「已归档的 provider 不刷新…」说明。
+- 归档 / 恢复后列表刷新且保持同一 provider 选中。
+
+### 接口
+
+- `GET /api/providers` 默认仍只返回活跃项；带 `?include_archived=1` 返回活跃 + 归档
+  （活跃在前、归档在后，各自按 `(order, name)` 排序）。每项带 `archived` 布尔字段（始终存在）。
+- `POST /api/providers/{name}/archive` / `POST /api/providers/{name}/restore`（同源 JSON 写闸）：
+  状态不对 404、目标已存在 409、成功 200。
+- `GET / PUT / DELETE /api/providers/{name}` 与 `copy` 按名字解析活跃或归档；`PUT` 的 ETag
+  绑定了所在位置（活跃 / 归档），文件被移动后旧 ETag 失配 → 409，且不会把文件写回旧路径。
+- `/api/providers/{name}/quota`、`/usage`、`/quota/refresh` 对归档项返回 404。
+
+### 额度数据
+
+- 归档项不参与周期刷新（`quota.Enumerate` 只扫顶层，跳过 `archived/`），不能被激活声明。
+- 额度条目**保留**：web 删除时的 `pruneQuotaEntries` 与 daemon 周期刷新 `quota.RefreshAll`
+  的 prune live 集合都用**全部 provider 名（活跃 + 归档）**，不会把归档项（或暂时缺额度配置 /
+  凭证的活跃项）的条目当「已删除」清掉；删除归档项本身才会清掉。归档目录不可读时 daemon
+  跳过本轮刷新（不用残缺集合 prune）。
+- 与活跃项共用同一额度池的归档成员：daemon **周期刷新**只写活跃成员（归档成员冻结在最后
+  已知值，恢复后下一轮同池刷新补齐）；**手动刷新**（`ccl quota --refresh` / 控制台点「刷新」）
+  走 `Store.UpdatePoolEntries`，按池写入所有同池条目（含归档成员）——同池同事实。
+- 备份按文件名 basename 轮转：活跃与归档同名文件的备份共享 `~/.cc-launcher/backups/<name>.json-*.bak`。
 
 ## 写坏了会怎样
 

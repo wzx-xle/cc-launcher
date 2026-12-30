@@ -49,12 +49,16 @@ type validationBody struct {
 }
 
 // providerItem 是 GET /api/providers 的列表项。
+//
+// archived 字段不加 omitempty：与 note 同约定——字段始终存在，前端可以
+// 直接读 p.archived 判断状态。
 type providerItem struct {
 	Name             string   `json:"name"`
 	Note             string   `json:"note"`
 	Order            int      `json:"order"`
 	HasQuota         bool     `json:"has_quota"`
 	HasCredential    bool     `json:"has_credential"`
+	Archived         bool     `json:"archived"`
 	Error            string   `json:"error,omitempty"`
 	ValidationErrors []string `json:"validation_errors,omitempty"`
 }
@@ -70,14 +74,32 @@ type createProviderRequest struct {
 	Content  string `json:"content"`
 }
 
-// handleAPIProviders 处理 GET /api/providers：列出全部 provider。
+// handleAPIProviders 处理 GET /api/providers：列出 provider。
+//
+// 默认只返回活跃项（保持既有消费方语义）；带 ?include_archived=1（或 true）
+// 时返回活跃 + 归档（活跃在前、归档在后）。
 func (s *Server) handleAPIProviders(w http.ResponseWriter, r *http.Request) {
 	pm := s.opts.Providers
 	if pm == nil {
 		writeJSONError(w, http.StatusServiceUnavailable, "provider 管理不可用")
 		return
 	}
-	infos, err := pm.List()
+	includeArchived := r.URL.Query().Get("include_archived") == "1" ||
+		r.URL.Query().Get("include_archived") == "true"
+	var (
+		infos []provider.Info
+		err   error
+	)
+	if includeArchived {
+		infos, err = pm.ListAll()
+		if err != nil {
+			// 归档目录不可读 / 不是目录时降级为活跃列表：提供商视图不能因为
+			// archived/ 坏了就整页 500（活跃配置其实完好）。
+			infos, err = pm.List()
+		}
+	} else {
+		infos, err = pm.List()
+	}
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -90,6 +112,7 @@ func (s *Server) handleAPIProviders(w http.ResponseWriter, r *http.Request) {
 			Order:            info.Order,
 			HasQuota:         info.HasQuota,
 			HasCredential:    info.HasCredential,
+			Archived:         info.Archived,
 			Error:            info.Error,
 			ValidationErrors: info.ValidationErrors,
 		})
@@ -97,21 +120,49 @@ func (s *Server) handleAPIProviders(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, items)
 }
 
+// resolveProviderPath 按名字解析 provider 路径（活跃或归档），并做 web 侧
+// 路径白名单复核（落在 providers 目录 / archived 目录内）。
+func resolveProviderPath(pm *provider.Manager, name string) (path string, archived bool, ok bool) {
+	if pm == nil {
+		return "", false, false
+	}
+	path, archived, ok = pm.Resolve(name)
+	if !ok {
+		return "", false, false
+	}
+	if archived {
+		want, wok := archivedProviderPath(pm.ProvidersDir(), name)
+		if !wok || want != path {
+			return "", false, false
+		}
+	} else {
+		want, wok := providerPath(pm.ProvidersDir(), name)
+		if !wok || want != path {
+			return "", false, false
+		}
+	}
+	return path, archived, true
+}
+
 // handleAPIProvider 处理 GET /api/providers/{name}：读一个 provider 的原文。
 func (s *Server) handleAPIProvider(w http.ResponseWriter, r *http.Request) {
-	data, ok := s.readProviderFile(w, r.PathValue("name"))
+	data, archived, ok := s.readProviderFile(w, r.PathValue("name"))
 	if !ok {
 		return
 	}
-	etag := etagOf(data)
+	etag := providerETag(data, archived)
 	w.Header().Set("ETag", etag)
 	writeJSON(w, http.StatusOK, fileEnvelope{Content: string(data), ETag: etag})
 }
 
 // handleAPIProviderPut 处理 PUT /api/providers/{name}：覆盖一个 provider。
 //
-// 顺序：乐观锁 → 解析请求体 → 校验 → 备份 → 原子写（校验与备份在
-// provider.Manager.SaveRaw 里）。
+// 顺序：乐观锁 → 解析请求体 → 写前复核位置 → 校验 → 备份 → 原子写（校验与
+// 备份在 provider.Manager.SaveRawAt 里）。
+//
+// 写前复核位置：读 ETag 之后如果 provider 被归档 / 恢复 / 删除（Resolve
+// 结果变了），返回 409 且不往旧路径写——否则会把文件写回旧位置，造出活跃 +
+// 归档同名并存。
 func (s *Server) handleAPIProviderPut(w http.ResponseWriter, r *http.Request) {
 	pm := s.opts.Providers
 	if pm == nil {
@@ -119,7 +170,7 @@ func (s *Server) handleAPIProviderPut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := r.PathValue("name")
-	path, ok := providerPath(pm.ProvidersDir(), name)
+	path, archived, ok := resolveProviderPath(pm, name)
 	if !ok {
 		writeJSONError(w, http.StatusNotFound, "provider 不存在")
 		return
@@ -133,11 +184,11 @@ func (s *Server) handleAPIProviderPut(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	if !etagMatches(r.Header.Get("If-Match"), etagOf(cur)) {
+	if !etagMatches(r.Header.Get("If-Match"), providerETag(cur, archived)) {
 		writeJSON(w, http.StatusConflict, conflictBody{
 			Error:   "文件已被其他程序修改，请重新加载后再保存",
 			Content: string(cur),
-			ETag:    etagOf(cur),
+			ETag:    providerETag(cur, archived),
 		})
 		return
 	}
@@ -146,7 +197,14 @@ func (s *Server) handleAPIProviderPut(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if err := pm.SaveRaw(name, []byte(body.Content)); err != nil {
+
+	// 写前在 Manager 的同一把锁内复核位置并写入：期间被归档 / 恢复 / 删除
+	// → ErrLocationChanged → 409，不往旧路径写。
+	if err := pm.SaveRawResolved(name, archived, []byte(body.Content)); err != nil {
+		if errors.Is(err, provider.ErrLocationChanged) {
+			writeJSONError(w, http.StatusConflict, "文件位置已变化（可能已被归档、恢复或删除），请重新加载后再保存")
+			return
+		}
 		var ve *provider.ValidationError
 		if errors.As(err, &ve) {
 			writeJSON(w, http.StatusBadRequest, validationBody{
@@ -164,7 +222,7 @@ func (s *Server) handleAPIProviderPut(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	etag := etagOf(newData)
+	etag := providerETag(newData, archived)
 	w.Header().Set("ETag", etag)
 	writeJSON(w, http.StatusOK, fileEnvelope{Content: string(newData), ETag: etag})
 }
@@ -187,8 +245,12 @@ func (s *Server) handleAPIProviderCreate(w http.ResponseWriter, r *http.Request)
 		writeJSONError(w, http.StatusBadRequest, "provider 名不合法（只允许字母、数字、点、下划线、连字符）")
 		return
 	}
-	if pm.Exists(name) {
-		writeJSONError(w, http.StatusConflict, "provider 已存在")
+	if _, archived, exists := resolveProviderPath(pm, name); exists {
+		if archived {
+			writeJSONError(w, http.StatusConflict, "存在同名归档 provider（请先恢复或删除归档项）")
+		} else {
+			writeJSONError(w, http.StatusConflict, "provider 已存在")
+		}
 		return
 	}
 
@@ -216,12 +278,15 @@ func (s *Server) handleAPIProviderCreate(w http.ResponseWriter, r *http.Request)
 
 	path, _ := providerPath(pm.ProvidersDir(), name)
 	data, _ := os.ReadFile(path)
-	etag := etagOf(data)
+	etag := providerETag(data, false)
 	w.Header().Set("ETag", etag)
 	writeJSON(w, http.StatusOK, fileEnvelope{Content: string(data), ETag: etag})
 }
 
 // handleAPIProviderCopy 处理 POST /api/providers/{name}/copy：复制一份。
+//
+// 源名字解析活跃或归档（归档项也可复制成新的活跃 provider）；新名字不得在
+// 活跃或归档任一处存在。
 func (s *Server) handleAPIProviderCopy(w http.ResponseWriter, r *http.Request) {
 	pm := s.opts.Providers
 	if pm == nil {
@@ -238,28 +303,41 @@ func (s *Server) handleAPIProviderCopy(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "provider 名不合法")
 		return
 	}
-	if pm.Exists(newName) {
-		writeJSONError(w, http.StatusConflict, "provider 已存在")
+	if _, archived, exists := resolveProviderPath(pm, newName); exists {
+		if archived {
+			writeJSONError(w, http.StatusConflict, "存在同名归档 provider（请先恢复或删除归档项）")
+		} else {
+			writeJSONError(w, http.StatusConflict, "provider 已存在")
+		}
 		return
 	}
 
-	src, ok := s.readProviderFile(w, r.PathValue("name"))
+	src, _, ok := s.readProviderFile(w, r.PathValue("name"))
 	if !ok {
 		return
 	}
 	if err := pm.SaveRaw(newName, src); err != nil {
+		var ve *provider.ValidationError
+		if errors.As(err, &ve) {
+			writeJSON(w, http.StatusBadRequest, validationBody{
+				Error:  "配置校验失败，没有创建",
+				Errors: ve.Errors,
+			})
+			return
+		}
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
 	path, _ := providerPath(pm.ProvidersDir(), newName)
 	data, _ := os.ReadFile(path)
-	etag := etagOf(data)
+	etag := providerETag(data, false)
 	w.Header().Set("ETag", etag)
 	writeJSON(w, http.StatusOK, fileEnvelope{Content: string(data), ETag: etag})
 }
 
-// handleAPIProviderDelete 处理 DELETE /api/providers/{name}：删一个 provider。
+// handleAPIProviderDelete 处理 DELETE /api/providers/{name}：删一个 provider
+// （活跃或归档，按名字解析）。
 //
 // 连带清掉额度数据文件里它的条目 —— 不然删掉的 provider 还留着额度数据，
 // 看着像"这个 provider 还在用"。
@@ -270,38 +348,88 @@ func (s *Server) handleAPIProviderDelete(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	name := r.PathValue("name")
-	// 名字先过白名单 + 确认文件在（删除没有"读-改-写"的中间态，
-	// 直接按路径判存在性比按错误文案判稳）。
+	// 名字先过白名单；解析与删除在 Manager 锁内一次完成（避免解析后文件被
+	// 归档 / 恢复挪走的竞态）。
 	if !validProviderName(name) {
 		writeJSONError(w, http.StatusNotFound, "provider 不存在")
 		return
 	}
-	path, ok := providerPath(pm.ProvidersDir(), name)
-	if !ok {
-		writeJSONError(w, http.StatusNotFound, "provider 不存在")
-		return
-	}
-	if _, err := os.Stat(path); os.IsNotExist(err) {
-		writeJSONError(w, http.StatusNotFound, "provider 不存在")
-		return
-	}
-	if err := pm.Delete(name); err != nil {
-		writeJSONError(w, http.StatusInternalServerError, err.Error())
+	if err := pm.DeleteResolved(name); err != nil {
+		if errors.Is(err, provider.ErrNotFound) {
+			writeJSONError(w, http.StatusNotFound, "provider 不存在")
+		} else {
+			writeJSONError(w, http.StatusInternalServerError, err.Error())
+		}
 		return
 	}
 	s.pruneQuotaEntries()
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": name})
 }
 
+// handleAPIProviderArchive 处理 POST /api/providers/{name}/archive：把活跃
+// provider 移入 archived/ 子目录。
+func (s *Server) handleAPIProviderArchive(w http.ResponseWriter, r *http.Request) {
+	pm := s.opts.Providers
+	if pm == nil {
+		writeJSONError(w, http.StatusServiceUnavailable, "provider 管理不可用")
+		return
+	}
+	name := r.PathValue("name")
+	if !validProviderName(name) {
+		writeJSONError(w, http.StatusNotFound, "provider 不存在")
+		return
+	}
+	if err := pm.Archive(name); err != nil {
+		switch {
+		case errors.Is(err, provider.ErrNotFound):
+			writeJSONError(w, http.StatusNotFound, "provider 不存在或已在归档中")
+		case errors.Is(err, provider.ErrConflict):
+			writeJSONError(w, http.StatusConflict, "归档目录中已存在同名 provider")
+		default:
+			writeJSONError(w, http.StatusInternalServerError, err.Error())
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"archived": name})
+}
+
+// handleAPIProviderRestore 处理 POST /api/providers/{name}/restore：把归档
+// provider 移回活跃目录。
+func (s *Server) handleAPIProviderRestore(w http.ResponseWriter, r *http.Request) {
+	pm := s.opts.Providers
+	if pm == nil {
+		writeJSONError(w, http.StatusServiceUnavailable, "provider 管理不可用")
+		return
+	}
+	name := r.PathValue("name")
+	if !validProviderName(name) {
+		writeJSONError(w, http.StatusNotFound, "provider 不存在")
+		return
+	}
+	if err := pm.Restore(name); err != nil {
+		switch {
+		case errors.Is(err, provider.ErrNotFound):
+			writeJSONError(w, http.StatusNotFound, "provider 不存在或不在归档中")
+		case errors.Is(err, provider.ErrConflict):
+			writeJSONError(w, http.StatusConflict, "活跃目录中已存在同名 provider")
+		default:
+			writeJSONError(w, http.StatusInternalServerError, err.Error())
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"restored": name})
+}
+
 // pruneQuotaEntries 清掉额度数据文件里"配置已不存在"的 provider 条目。
 //
-// live 集合 = **当前存在的全部 provider**（不是"有额度的"）——
-// "这轮没刷它" ≠ "它被删了"，两件事不能混。
+// live 集合 = **当前存在的全部 provider**（活跃 + 归档）——
+// "这轮没刷它" ≠ "它被删了"，两件事不能混；归档项也必须算 live，否则删除
+// 别的 provider 会把归档项的额度条目误清。
 func (s *Server) pruneQuotaEntries() {
 	if s.opts.QuotaStore == nil || s.opts.Providers == nil {
 		return
 	}
-	infos, err := s.opts.Providers.List()
+	infos, err := s.opts.Providers.ListAll()
 	if err != nil {
 		return
 	}
@@ -312,17 +440,18 @@ func (s *Server) pruneQuotaEntries() {
 	_ = s.opts.QuotaStore.Prune(live)
 }
 
-// readProviderFile 读一个 provider 的原文；出错时自己写响应并返回 false。
-func (s *Server) readProviderFile(w http.ResponseWriter, name string) ([]byte, bool) {
+// readProviderFile 读一个 provider 的原文（活跃或归档）；出错时自己写响应并
+// 返回 false。
+func (s *Server) readProviderFile(w http.ResponseWriter, name string) (data []byte, archived bool, ok bool) {
 	pm := s.opts.Providers
 	if pm == nil {
 		writeJSONError(w, http.StatusServiceUnavailable, "provider 管理不可用")
-		return nil, false
+		return nil, false, false
 	}
-	path, ok := providerPath(pm.ProvidersDir(), name)
+	path, archived, ok := resolveProviderPath(pm, name)
 	if !ok {
 		writeJSONError(w, http.StatusNotFound, "provider 不存在")
-		return nil, false
+		return nil, false, false
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -331,9 +460,9 @@ func (s *Server) readProviderFile(w http.ResponseWriter, name string) ([]byte, b
 		} else {
 			writeJSONError(w, http.StatusInternalServerError, err.Error())
 		}
-		return nil, false
+		return nil, false, false
 	}
-	return data, true
+	return data, archived, true
 }
 
 // decodeWriteEnvelope 解析写接口的请求体。

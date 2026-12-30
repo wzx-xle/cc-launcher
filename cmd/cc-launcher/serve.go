@@ -453,10 +453,16 @@ func quotaRefreshLoop(ctx context.Context, baseDir string, activity *collector.A
 		// 而状态栏只显示当前会话那个 provider 的额度 → 其余 provider 的额度
 		// 数据当前根本没人看（查它们 = 纯浪费 + 触发厂商限流）。
 		//
-		// 注意：**refs 仍是全部**（Prune 的依据）——"这轮没刷它" ≠ "provider 被
-		// 删了"，混在一起会误删它的额度条目。
+		// **refs 只是刷新候选**：Prune 的依据是 live（全部 provider 名，活跃 +
+		// 归档）。归档项与暂时缺额度配置 / 凭证的活跃项都不在 refs 里（不刷新），
+		// 但它们的额度条目必须保留——"这轮没刷它"与"provider 被删了"不能混。
 		active := activeProviders(refs, activity)
-		if err := quota.RefreshAll(ctx, refs, st, func(format string, args ...any) {
+		live, liveErr := quotaLiveSet(providersDir)
+		if liveErr != nil {
+			log.Printf("ccl serve: 枚举 provider 失败（跳过本轮额度刷新，避免误清额度条目）: %v", liveErr)
+			return quota.DefaultRefreshInterval
+		}
+		if err := quota.RefreshAll(ctx, refs, live, st, func(format string, args ...any) {
 			// **[quota] 前缀**：让"额度相关"的行可以被 ASCII 关键词精确筛出来
 			// （Windows 上日志里��中文可能显示成乱码，但标记、时间戳、provider
 			// 名、HTTP 状态码都是 ASCII → 照样能解析）。
@@ -497,6 +503,26 @@ func quotaRefreshLoop(ctx context.Context, baseDir string, activity *collector.A
 			syncTicker(refresh())
 		}
 	}
+}
+
+// quotaLiveSet 构造 quota.RefreshAll 的 prune live 集合：**全部** provider 名
+// （活跃 + 归档，来自 ListAll）。
+//
+// 不能用过滤后的 refs（只含有额度接口且有凭证的活跃 provider）：活跃 provider
+// 暂时缺额度配置 / 凭证，或归档 provider（不在 refs 里）都仍然"存在"，把它们的
+// 额度条目当残留清掉是误删（CLAUDE.md 纪律：Prune 的 live 集合必须用全部
+// provider）。读目录失败返回 error——调用方应跳过本轮刷新，而不是用残缺集合
+// 去 prune。
+func quotaLiveSet(providersDir string) (map[string]bool, error) {
+	infos, err := provider.NewManager(providersDir).ListAll()
+	if err != nil {
+		return nil, err
+	}
+	live := make(map[string]bool, len(infos))
+	for _, info := range infos {
+		live[info.Name] = true
+	}
+	return live, nil
 }
 
 // notifyActivate 校验 provider 名并把它送进激活通道。

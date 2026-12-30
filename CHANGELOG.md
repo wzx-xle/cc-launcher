@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Features
+- **provider 归档功能**：不再使用的 provider 可移入 `~/.cc-launcher/providers/archived/`，配置原样保留但退出选择列表
+  - 存储：归档 / 恢复都是 `os.Rename` 移动（字节、JSONC 注释、权限不变），不覆盖已存在文件；名称跨「活跃 + 归档」唯一（创建 / 复制 / `ccl provider --new` 遇归档同名拒绝）
+  - 选择列表隐藏归档项：TUI、`ccl provider --list` 不显示；`ccl provider <name>` / `validate` 报不存在；不提供 CLI 归档命令
+  - web 控制台：左栏归档项带 `[已归档]` 后缀；标题行活跃项「保存 / 复制 / 归档 / 删除」、归档项「保存 / 复制 / 恢复 / 删除」；归档前确认（未保存改动会提示丢失），失败在状态行报错；归档项仍可编辑 / 复制 / 删除，路径显示 `archived/`，额度 / 用量卡显示已归档说明且不发请求
+  - 接口：`GET /api/providers` 默认仍只返活跃项，`?include_archived=1` 才含归档（带 `archived` 字段）；新增 `POST /api/providers/{name}/archive` / `restore`；读写删复制按名字解析活跃或归档；provider ETag 绑定位置（活跃 / 归档），归档 / 恢复后旧 ETag 失配返回 409 且不写回旧路径
+  - 额度：归档项不刷新、不能被激活声明，但额度条目保留（web `pruneQuotaEntries` 与 daemon `quota.RefreshAll` 的 prune live 集合都用全部 provider 名：活跃 + 归档）；删除归档项才清其条目；daemon 周期刷新只写同池活跃成员（归档成员冻结，恢复后补齐），手动刷新按池写入所有同池条目
+  - 归档不改写 `state.json` 的 `active_provider` / `dir_bindings`（恢复后绑定继续生效）；归档正在使用的 provider 后运行中会话继续可用，但状态栏额度 404
+
+### Fix
+- **daemon 周期额度刷新把归档 / 暂时缺配置的 provider 条目误当残留清掉**：`quota.RefreshAll` 增加显式 `live` 集合参数（全部 provider 名：活跃 + 归档），与刷新候选 `refs` 分开；live 构造失败（归档目录不可读）时跳过本轮刷新而不是用残缺集合 prune
+
+### Tests
+- `internal/provider/provider_archive_test.go`、`internal/quota/archive_test.go`、`cmd/cc-launcher/provider_archive_test.go`、`internal/web/provider_archive_test.go`、`internal/web/jstest/providerlist.test.mjs`
+- `internal/cli/cli_test.go` / `internal/tui/tui_test.go` 补归档项不可见 / 不可切换 / 预选无标记用例
+- `internal/web/e2e/console.test.mjs` 补浏览器归档 / 恢复用例；既有「所有按钮点一遍」把 `归档` 加入破坏性按钮过滤
+
+### Docs
+- `docs/web-console.md` 补充归档目录布局、接口、按钮、额度行为与运行中会话影响
+
+### Compatibility
+- `GET /api/providers` 新增 `archived` 字段（附加字段，默认列表语义不变）；provider ETag 现在绑定所在位置（活跃 / 归档），升级前缓存的旧 ETag 首次保存会得到一次 409，重新加载即可
+
 ## [1.0.4] - 2026-12-28 — 401 页面输入 token 与 ccl web 纯 token 行
 
 ### Features

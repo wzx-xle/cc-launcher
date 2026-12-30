@@ -68,7 +68,7 @@ func TestVendorGap_SameEndpointSeparated(t *testing.T) {
 		{Name: "p1", Config: &Config{Source: "newapi", Endpoint: stub.srv.URL, MinRequestGap: 10 * time.Millisecond, VendorGap: 300 * time.Millisecond}, APIKey: "key-A"},
 		{Name: "p2", Config: &Config{Source: "newapi", Endpoint: stub.srv.URL, MinRequestGap: 10 * time.Millisecond, VendorGap: 300 * time.Millisecond}, APIKey: "key-B"},
 	}
-	if err := RefreshAll(context.Background(), refs, st, nil, map[string]bool{"p1": true, "p2": true}, 0, throttle); err != nil {
+	if err := RefreshAll(context.Background(), refs, nil, st, nil, map[string]bool{"p1": true, "p2": true}, 0, throttle); err != nil {
 		t.Fatal(err)
 	}
 
@@ -95,7 +95,7 @@ func TestVendorGap_DifferentEndpointNotDelayed(t *testing.T) {
 		{Name: "p2", Config: &Config{Source: "newapi", Endpoint: stubB.srv.URL, MinRequestGap: 10 * time.Millisecond, VendorGap: 5 * time.Second}, APIKey: "key-B"},
 	}
 	start := time.Now()
-	if err := RefreshAll(context.Background(), refs, st, nil, map[string]bool{"p1": true, "p2": true}, 0, throttle); err != nil {
+	if err := RefreshAll(context.Background(), refs, nil, st, nil, map[string]bool{"p1": true, "p2": true}, 0, throttle); err != nil {
 		t.Fatal(err)
 	}
 	if elapsed := time.Since(start); elapsed > 2*time.Second {
@@ -119,11 +119,11 @@ func TestVendorGap_AcrossRounds(t *testing.T) {
 	refB := ProviderRef{Name: "p2", Config: &Config{Source: "newapi", Endpoint: stub.srv.URL, VendorGap: 300 * time.Millisecond}, APIKey: "key-B"}
 
 	// 第 1 轮：只刷 p1
-	if err := RefreshAll(context.Background(), []ProviderRef{refA}, st, nil, map[string]bool{"p1": true}, 0, throttle); err != nil {
+	if err := RefreshAll(context.Background(), []ProviderRef{refA}, nil, st, nil, map[string]bool{"p1": true}, 0, throttle); err != nil {
 		t.Fatal(err)
 	}
 	// 第 2 轮：只刷 p2（**另一轮**）→ 仍应被厂商间隔隔开
-	if err := RefreshAll(context.Background(), []ProviderRef{refB}, st, nil, map[string]bool{"p2": true}, 0, throttle); err != nil {
+	if err := RefreshAll(context.Background(), []ProviderRef{refB}, nil, st, nil, map[string]bool{"p2": true}, 0, throttle); err != nil {
 		t.Fatal(err)
 	}
 
@@ -147,7 +147,7 @@ func TestVendorGap_NilThrottleNoDelay(t *testing.T) {
 		{Name: "p2", Config: &Config{Source: "newapi", Endpoint: stub.srv.URL, MinRequestGap: 10 * time.Millisecond, VendorGap: 5 * time.Second}, APIKey: "key-B"},
 	}
 	start := time.Now()
-	if err := RefreshAll(context.Background(), refs, st, nil, map[string]bool{"p1": true, "p2": true}, 0, nil); err != nil {
+	if err := RefreshAll(context.Background(), refs, nil, st, nil, map[string]bool{"p1": true, "p2": true}, 0, nil); err != nil {
 		t.Fatal(err)
 	}
 	if elapsed := time.Since(start); elapsed > 2*time.Second {

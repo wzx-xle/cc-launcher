@@ -62,7 +62,7 @@ func TestRefreshAll_SummaryLogOnlyWhenRequestHappened(t *testing.T) {
 	cap := &logCapture{}
 
 	// 第 1 轮：**首次**查询（新库没有记录 → 活跃池必查一次）→ 有请求 → 该打
-	if err := RefreshAll(context.Background(), []ProviderRef{ref}, st, cap.logf, map[string]bool{"p1": true}, 0, nil); err != nil {
+	if err := RefreshAll(context.Background(), []ProviderRef{ref}, nil, st, cap.logf, map[string]bool{"p1": true}, 0, nil); err != nil {
 		t.Fatal(err)
 	}
 	if !cap.has("额度刷新一轮") {
@@ -74,7 +74,7 @@ func TestRefreshAll_SummaryLogOnlyWhenRequestHappened(t *testing.T) {
 
 	// 第 2 轮：刚查过 → 没到期 → **零请求** → 不该有汇总行
 	cap.reset()
-	if err := RefreshAll(context.Background(), []ProviderRef{ref}, st, cap.logf, map[string]bool{"p1": true}, 0, nil); err != nil {
+	if err := RefreshAll(context.Background(), []ProviderRef{ref}, nil, st, cap.logf, map[string]bool{"p1": true}, 0, nil); err != nil {
 		t.Fatal(err)
 	}
 	if cap.has("额度刷新一轮") {
@@ -96,7 +96,7 @@ func TestRefreshAll_SummaryLogOnlyWhenRequestHappened(t *testing.T) {
 		t.Fatal(err)
 	}
 	cap.reset()
-	if err := RefreshAll(context.Background(), []ProviderRef{ref}, st, cap.logf, map[string]bool{"p1": true}, 0, nil); err != nil {
+	if err := RefreshAll(context.Background(), []ProviderRef{ref}, nil, st, cap.logf, map[string]bool{"p1": true}, 0, nil); err != nil {
 		t.Fatal(err)
 	}
 	if !cap.has("额度刷新一轮") {
@@ -116,7 +116,7 @@ func TestRefreshAll_SummaryLogOnFailure(t *testing.T) {
 	ref := ProviderRef{Name: "p1", Config: &Config{Source: "newapi", Endpoint: srv.URL}, APIKey: "sk-1"}
 	cap := &logCapture{}
 
-	if err := RefreshAll(context.Background(), []ProviderRef{ref}, st, cap.logf, map[string]bool{"p1": true}, 0, nil); err != nil {
+	if err := RefreshAll(context.Background(), []ProviderRef{ref}, nil, st, cap.logf, map[string]bool{"p1": true}, 0, nil); err != nil {
 		t.Fatal(err)
 	}
 	if !cap.has("额度刷新一轮") {

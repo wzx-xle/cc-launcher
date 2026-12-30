@@ -136,7 +136,7 @@ func TestRefreshAll_MinGapBetweenRequests(t *testing.T) {
 		})
 	}
 	st := NewStore(t.TempDir())
-	if err := RefreshAll(context.Background(), refs, st, nil, nil, 0, nil); err != nil {
+	if err := RefreshAll(context.Background(), refs, nil, st, nil, nil, 0, nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -182,7 +182,7 @@ func TestRefreshAll_RateLimitBacksOff(t *testing.T) {
 	st := NewStore(t.TempDir())
 
 	// 第 1 轮：被限流 → 退避
-	if err := RefreshAll(context.Background(), refs, st, nil, nil, 0, nil); err != nil {
+	if err := RefreshAll(context.Background(), refs, nil, st, nil, nil, 0, nil); err != nil {
 		t.Fatal(err)
 	}
 	mu.Lock()
@@ -223,7 +223,7 @@ func TestRefreshAll_RateLimitBacksOff(t *testing.T) {
 	}
 
 	// 第 2 轮：退避中 → **不发请求**
-	if err := RefreshAll(context.Background(), refs, st, nil, nil, 0, nil); err != nil {
+	if err := RefreshAll(context.Background(), refs, nil, st, nil, nil, 0, nil); err != nil {
 		t.Fatal(err)
 	}
 	mu.Lock()
@@ -238,7 +238,7 @@ func TestRefreshAll_RateLimitBacksOff(t *testing.T) {
 	if err := st.Save(f2); err != nil {
 		t.Fatal(err)
 	}
-	if err := RefreshAll(context.Background(), refs, st, nil, nil, 0, nil); err != nil {
+	if err := RefreshAll(context.Background(), refs, nil, st, nil, nil, 0, nil); err != nil {
 		t.Fatal(err)
 	}
 	mu.Lock()
@@ -260,7 +260,7 @@ func TestRefreshAll_RateLimitBacksOff(t *testing.T) {
 	if err := st.Save(f4); err != nil {
 		t.Fatal(err)
 	}
-	if err := RefreshAll(context.Background(), refs, st, nil, nil, 0, nil); err != nil {
+	if err := RefreshAll(context.Background(), refs, nil, st, nil, nil, 0, nil); err != nil {
 		t.Fatal(err)
 	}
 	// 成功 → 退避**降一级**而不是清零（quota-per-vendor-rate-limit §D4）：
@@ -300,7 +300,7 @@ func TestRefreshAll_RateLimitKeepsOldQuota(t *testing.T) {
 	}
 	before := f.Entries["p1"]
 
-	if err := RefreshAll(context.Background(), refs, st, nil, nil, 0, nil); err != nil {
+	if err := RefreshAll(context.Background(), refs, nil, st, nil, nil, 0, nil); err != nil {
 		t.Fatal(err)
 	}
 	after, err := st.Load()
@@ -451,7 +451,7 @@ func TestRefreshAll_SkipsWhenNextAtInFuture(t *testing.T) {
 	if err := st.Save(f); err != nil {
 		t.Fatal(err)
 	}
-	if err := RefreshAll(context.Background(), refs, st, nil, nil, 0, nil); err != nil {
+	if err := RefreshAll(context.Background(), refs, nil, st, nil, nil, 0, nil); err != nil {
 		t.Fatal(err)
 	}
 	mu.Lock()
@@ -502,7 +502,7 @@ func TestRefreshAll_BackoffIsPerVendor(t *testing.T) {
 
 	// 用 key-A → 池 A → 被限流 → 池 A 进入退避
 	refA := ProviderRef{Name: "p1", Config: &Config{Source: "newapi", Endpoint: srv.URL}, APIKey: "key-A"}
-	if err := RefreshAll(context.Background(), []ProviderRef{refA}, st, nil, nil, 0, nil); err != nil {
+	if err := RefreshAll(context.Background(), []ProviderRef{refA}, nil, st, nil, nil, 0, nil); err != nil {
 		t.Fatal(err)
 	}
 	mu.Lock()
@@ -517,7 +517,7 @@ func TestRefreshAll_BackoffIsPerVendor(t *testing.T) {
 	// 同一 endpoint、**不同的 key** → 厂商级退避应把它一起拦住（厂商限的是
 	// 账号/出口 IP，不是那把 key）
 	refB := ProviderRef{Name: "p2", Config: &Config{Source: "newapi", Endpoint: srv.URL}, APIKey: "key-B"}
-	if err := RefreshAll(context.Background(), []ProviderRef{refB}, st, nil, nil, 0, nil); err != nil {
+	if err := RefreshAll(context.Background(), []ProviderRef{refB}, nil, st, nil, nil, 0, nil); err != nil {
 		t.Fatal(err)
 	}
 	mu.Lock()
@@ -536,7 +536,7 @@ func TestRefreshAll_BackoffIsPerVendor(t *testing.T) {
 	}))
 	defer other.Close()
 	refC := ProviderRef{Name: "p3", Config: &Config{Source: "newapi", Endpoint: other.URL}, APIKey: "key-C"}
-	if err := RefreshAll(context.Background(), []ProviderRef{refC}, st, nil, nil, 0, nil); err != nil {
+	if err := RefreshAll(context.Background(), []ProviderRef{refC}, nil, st, nil, nil, 0, nil); err != nil {
 		t.Fatal(err)
 	}
 	mu.Lock()
@@ -625,7 +625,7 @@ func TestRefreshAll_InactiveProviderKeepsEntry(t *testing.T) {
 
 	// 只有 active 在活跃名单里
 	active := map[string]bool{"active": true}
-	if err := RefreshAll(context.Background(), refs, st, nil, active, 0, nil); err != nil {
+	if err := RefreshAll(context.Background(), refs, nil, st, nil, active, 0, nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -672,7 +672,7 @@ func TestRefreshAll_NoneActiveKeepsAllEntries(t *testing.T) {
 		}
 	}
 
-	if err := RefreshAll(context.Background(), refs, st, nil, map[string]bool{}, 0, nil); err != nil {
+	if err := RefreshAll(context.Background(), refs, nil, st, nil, map[string]bool{}, 0, nil); err != nil {
 		t.Fatal(err)
 	}
 	mu.Lock()
@@ -748,7 +748,7 @@ func TestRefreshAll_LogsRoundSummary(t *testing.T) {
 	st := NewStore(t.TempDir())
 
 	var logged []string
-	err := RefreshAll(context.Background(), refs, st, func(format string, args ...any) {
+	err := RefreshAll(context.Background(), refs, nil, st, func(format string, args ...any) {
 		logged = append(logged, fmt.Sprintf(format, args...))
 	}, map[string]bool{"a": true}, 0, nil)
 	if err != nil {

@@ -284,7 +284,7 @@ func TestRefreshAll_SkipsProviderWithoutCredentials(t *testing.T) {
 		t.Fatalf("缺凭证的 provider 不该被枚举，实际 %d 个", len(refs))
 	}
 	st := NewStore(t.TempDir())
-	if err := RefreshAll(context.Background(), refs, st, nil, nil, 0, nil); err != nil {
+	if err := RefreshAll(context.Background(), refs, nil, st, nil, nil, 0, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := atomic.LoadInt32(&calls); got != 0 {

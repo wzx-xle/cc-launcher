@@ -23,8 +23,35 @@
     etag: '',
     quota: null,
     usage: null,
-    creating: false
+    creating: false,
+    /* savedContent 是编辑器最近一次从磁盘读到 / 保存成功的内容（判断是否有
+     * 未保存改动用；state.content 会被 onChange 实时改写，不能当基线）。 */
+    savedContent: ''
   };
+
+  /* ------------------------------------------------------------------ */
+  /* 归档相关的纯逻辑（供 jstest 断言）                                    */
+  /* ------------------------------------------------------------------ */
+
+  var ARCHIVED_SUFFIX = ' [已归档]';
+
+  /* sidebarLabel 返回左栏显示名：归档项带 [已归档] 后缀，活跃项不带。 */
+  function sidebarLabel(p) {
+    return p.name + (p.archived ? ARCHIVED_SUFFIX : '');
+  }
+
+  /* displayPath 返回页面标题行的配置文件路径。 */
+  function displayPath(p) {
+    return '~/.cc-launcher/providers/' + (p.archived ? 'archived/' : '') + p.name + '.json';
+  }
+
+  /* titleActions 返回编辑器标题行的按钮文案序列（顺序是契约）：
+   *   活跃：保存 / 复制 / 归档 / 删除
+   *   归档：保存 / 复制 / 恢复 / 删除
+   */
+  function titleActions(archived) {
+    return ['保存', '复制', archived ? '恢复' : '归档', '删除'];
+  }
 
   /* ------------------------------------------------------------------ */
   /* 小工具                                                               */
@@ -226,7 +253,7 @@
     return row;
   }
 
-  function renderQuota(host, quota) {
+  function renderQuota(host, quota, archived) {
     /* 头部与内容**分开**：内容区整体替换，head（含刷新按钮）保留。
      *
      * 之前是 `host.textContent = ''` 换掉整张卡 → 刷新失败时**刷新按钮一起消失**
@@ -240,11 +267,13 @@
     head.textContent = '';
     head.appendChild(el('h3', null, '额度'));
     head.appendChild(el('span', 'spacer')); /* 把刷新按钮推到标题行最右 */
-    var refreshBtn = el('button', 'btn ghost', '刷新');
-    refreshBtn.type = 'button';
-    refreshBtn.title = '联网查一次（按需，不受"只刷活跃 provider"的限制）';
-    refreshBtn.addEventListener('click', function () { doRefreshQuota(refreshBtn); });
-    head.appendChild(refreshBtn);
+    if (!archived) {
+      var refreshBtn = el('button', 'btn ghost', '刷新');
+      refreshBtn.type = 'button';
+      refreshBtn.title = '联网查一次（按需，不受"只刷活跃 provider"的限制）';
+      refreshBtn.addEventListener('click', function () { doRefreshQuota(refreshBtn); });
+      head.appendChild(refreshBtn);
+    }
 
     var body = host.querySelector('.quota-body');
     if (!body) {
@@ -252,6 +281,11 @@
       host.appendChild(body);
     }
     body.textContent = '';
+
+    if (archived) {
+      body.appendChild(el('div', 'quota-note', '已归档的 provider 不刷新额度。'));
+      return;
+    }
 
     if (!quota) {
       body.appendChild(el('div', 'quota-note', '加载中…'));
@@ -360,7 +394,7 @@
    * 表格样式**零新增 CSS**：仓库既有的 table 规则就是无外框（th/td 只有
    * border-bottom，没有 table 外框、没有竖线）。
    */
-  function renderUsage(host, summary) {
+  function renderUsage(host, summary, archived) {
     var head = host.querySelector('.usage-head');
     if (!head) {
       head = el('div', 'usage-head');
@@ -369,11 +403,13 @@
     head.textContent = '';
     head.appendChild(el('h3', null, '用量'));
     head.appendChild(el('span', 'spacer'));
-    var refreshBtn = el('button', 'btn ghost', '刷新');
-    refreshBtn.type = 'button';
-    refreshBtn.title = '重新读取本机遥测（只读本地库，不联网）';
-    refreshBtn.addEventListener('click', function () { doRefreshUsage(refreshBtn); });
-    head.appendChild(refreshBtn);
+    if (!archived) {
+      var refreshBtn = el('button', 'btn ghost', '刷新');
+      refreshBtn.type = 'button';
+      refreshBtn.title = '重新读取本机遥测（只读本地库，不联网）';
+      refreshBtn.addEventListener('click', function () { doRefreshUsage(refreshBtn); });
+      head.appendChild(refreshBtn);
+    }
 
     var body = host.querySelector('.usage-body');
     if (!body) {
@@ -381,6 +417,11 @@
       host.appendChild(body);
     }
     body.textContent = '';
+
+    if (archived) {
+      body.appendChild(el('div', 'quota-note', '已归档的 provider 不刷新用量。'));
+      return;
+    }
 
     if (!summary) {
       body.appendChild(el('div', 'quota-note', '加载中…'));
@@ -479,7 +520,7 @@
       var btn = el('button', 'side-item');
       btn.type = 'button';
       btn.setAttribute('aria-selected', p.name === state.current ? 'true' : 'false');
-      btn.appendChild(el('span', null, p.name));
+      btn.appendChild(el('span', null, sidebarLabel(p)));
       if (p.note) { btn.appendChild(el('span', 'sub', p.note)); }
       if (p.error) { btn.appendChild(el('span', 'warn', p.error)); }
       else if (p.validation_errors && p.validation_errors.length) {
@@ -546,7 +587,7 @@
 
     var head = el('div', 'page-head');
     head.appendChild(el('h2', null, info.name));
-    head.appendChild(el('span', 'sub', '~/.cc-launcher/providers/' + info.name + '.json'));
+    head.appendChild(el('span', 'sub', displayPath(info)));
     host.appendChild(head);
 
     /* 额度卡与用量卡**并排**（.provider-cards）。
@@ -559,8 +600,8 @@
     cards.appendChild(quotaHostEl);
     cards.appendChild(usageHostEl);
     host.appendChild(cards);
-    renderQuota(quotaHostEl, state.quota);
-    renderUsage(usageHostEl, state.usage);
+    renderQuota(quotaHostEl, state.quota, info.archived);
+    renderUsage(usageHostEl, state.usage, info.archived);
 
     /* 编辑区：标题行（状态 + 按钮）+ 编辑器本体。
      *
@@ -576,17 +617,25 @@
     editorHead.appendChild(statusHost);
     editorHead.appendChild(el('span', 'spacer'));
 
-    var saveBtn = el('button', 'btn', '保存'); /* 保存排最前 */
+    /* 按钮顺序是契约（titleActions）：保存排最前；归档 / 恢复紧挨删除之前。 */
+    var labels = titleActions(info.archived);
+
+    var saveBtn = el('button', 'btn', labels[0]); /* 保存排最前 */
     saveBtn.type = 'button';
     saveBtn.addEventListener('click', doSave);
     editorHead.appendChild(saveBtn);
 
-    var copyBtn = el('button', 'btn ghost', '复制');
+    var copyBtn = el('button', 'btn ghost', labels[1]);
     copyBtn.type = 'button';
     copyBtn.addEventListener('click', doCopy);
     editorHead.appendChild(copyBtn);
 
-    var delBtn = el('button', 'btn ghost', '删除');
+    var toggleBtn = el('button', 'btn ghost', labels[2]);
+    toggleBtn.type = 'button';
+    toggleBtn.addEventListener('click', info.archived ? doRestore : doArchive);
+    editorHead.appendChild(toggleBtn);
+
+    var delBtn = el('button', 'btn ghost', labels[3]);
     delBtn.type = 'button';
     delBtn.addEventListener('click', doDelete);
     editorHead.appendChild(delBtn);
@@ -618,34 +667,38 @@
         if (seq !== renderSeq) { return; } /* 已经切到别的 provider 了 */
         state.etag = data.etag;
         state.content = data.content;
+        state.savedContent = data.content;
         editor.setValue(data.content);
         var err = editor.validate();
         if (err) { setStatus('JSON 解析失败：' + err, 'err'); saveBtn.disabled = true; }
       })
       .catch(function (err) { setStatus('读取失败：' + err.message, 'err', seq); });
 
-    /* 载入额度（零网络：读本地额度数据文件） */
-    window.CCL.api.get('/api/providers/' + encodeURIComponent(state.current) + '/quota')
-      .then(function (q) {
-        if (seq !== renderSeq) { return; }
-        state.quota = q;
-        if (quotaHostEl) { renderQuota(quotaHostEl, q); }
-      })
-      .catch(function () { /* 额度不可用不影响编辑 */ });
+    /* 归档项不请求额度 / 用量（后端对归档项返回 404；卡片已显示归档说明）。 */
+    if (!info.archived) {
+      /* 载入额度（零网络：读本地额度数据文件） */
+      window.CCL.api.get('/api/providers/' + encodeURIComponent(state.current) + '/quota')
+        .then(function (q) {
+          if (seq !== renderSeq) { return; }
+          state.quota = q;
+          if (quotaHostEl) { renderQuota(quotaHostEl, q, false); }
+        })
+        .catch(function () { /* 额度不可用不影响编辑 */ });
 
-    /* 载入用量（零网络：读本地遥测库）
-     *
-     * **响应必须比对 renderSeq** —— 迟到的旧 provider 的用量会写进新
-     * provider 的界面（既有 requirement：a late response never lands on a
-     * newly selected object）。
-     */
-    window.CCL.api.get('/api/providers/' + encodeURIComponent(state.current) + '/usage')
-      .then(function (u) {
-        if (seq !== renderSeq) { return; }
-        state.usage = u;
-        if (usageHostEl) { renderUsage(usageHostEl, u); }
-      })
-      .catch(function () { /* 用量不可用不影响额度块与编辑器 */ });
+      /* 载入用量（零网络：读本地遥测库）
+       *
+       * **响应必须比对 renderSeq** —— 迟到的旧 provider 的用量会写进新
+       * provider 的界面（既有 requirement：a late response never lands on a
+       * newly selected object）。
+       */
+      window.CCL.api.get('/api/providers/' + encodeURIComponent(state.current) + '/usage')
+        .then(function (u) {
+          if (seq !== renderSeq) { return; }
+          state.usage = u;
+          if (usageHostEl) { renderUsage(usageHostEl, u, false); }
+        })
+        .catch(function () { /* 用量不可用不影响额度块与编辑器 */ });
+    }
   }
 
   function findProvider(name) {
@@ -658,6 +711,9 @@
   function selectProvider(name) {
     state.current = name;
     state.content = '';
+    /* 基线一并清空：新 provider 内容 GET 返回前 / 失败时，hasUnsavedChanges
+     * 不能拿空编辑器与上一个 provider 的内容比较而误报。 */
+    state.savedContent = '';
     state.quota = null;
     state.usage = null;
     renderSidebar();
@@ -680,6 +736,7 @@
         if (seq !== renderSeq) { return; }
         state.etag = data.etag;
         state.content = data.content;
+        state.savedContent = data.content;
         setStatus('已保存。下次启动 ccl 生效（已在跑的会话不会热更新）。', 'ok');
         loadList();
       })
@@ -708,6 +765,50 @@
       .catch(function (e) { if (seq === renderSeq) { setStatus('复制失败：' + e.message, 'err'); } });
   }
 
+  /* hasUnsavedChanges 判断编辑器当前内容是否偏离最近一次保存 / 加载的内容。 */
+  function hasUnsavedChanges() {
+    return !!(editor && editor.getValue() !== state.savedContent);
+  }
+
+  function doArchive() {
+    var name = state.current;
+    if (!name) { return; }
+    var msg = '归档 provider「' + name + '」？\n' +
+      '配置文件会移到 ~/.cc-launcher/providers/archived/，不再出现在选择列表里。\n' +
+      '之后可以在控制台点「恢复」移回来。';
+    if (hasUnsavedChanges()) {
+      msg += '\n注意：编辑器里未保存的改动会丢失。';
+    }
+    if (!window.confirm(msg)) { return; }
+    var seq = renderSeq;
+    window.CCL.api.send('POST', '/api/providers/' + encodeURIComponent(name) + '/archive', {})
+      .then(function () {
+        /* 列表是全局状态：即使期间切到别的 provider 也要刷新（只对当前
+         * 视图的缓存做 seq 判断），否则左栏会停留在归档前的状态。 */
+        if (seq === renderSeq) {
+          state.quota = null;
+          state.usage = null;
+        }
+        loadList();
+      })
+      .catch(function (e) { if (seq === renderSeq) { setStatus('归档失败：' + e.message, 'err'); } });
+  }
+
+  function doRestore() {
+    var name = state.current;
+    if (!name) { return; }
+    var seq = renderSeq;
+    window.CCL.api.send('POST', '/api/providers/' + encodeURIComponent(name) + '/restore', {})
+      .then(function () {
+        if (seq === renderSeq) {
+          state.quota = null;
+          state.usage = null;
+        }
+        loadList();
+      })
+      .catch(function (e) { if (seq === renderSeq) { setStatus('恢复失败：' + e.message, 'err'); } });
+  }
+
   function doDelete() {
     if (!window.confirm('删除 provider「' + state.current + '」？\n' +
       '配置文件会被删掉（额度数据里的条目也会清掉）。\n' +
@@ -718,6 +819,7 @@
         if (seq !== renderSeq) { return; }
         state.current = '';
         state.content = '';
+        state.savedContent = '';
         state.quota = null;
         state.usage = null;
         loadList();
@@ -789,7 +891,7 @@
 
   /* loadList 拉 provider 列表。 */
   function loadList() {
-    return window.CCL.api.get('/api/providers')
+    return window.CCL.api.get('/api/providers?include_archived=1')
       .then(function (items) {
         state.list = items || [];
         renderSidebar();
@@ -835,6 +937,14 @@
     usageCellText: usageCellText,
     USAGE_COLS: USAGE_COLS,
     USAGE_ROWS: USAGE_ROWS
+  };
+
+  /* providerList 导出归档相关的纯逻辑（jstest 断言后缀 / 路径 / 按钮顺序）。 */
+  window.CCL.providerList = {
+    ARCHIVED_SUFFIX: ARCHIVED_SUFFIX,
+    sidebarLabel: sidebarLabel,
+    displayPath: displayPath,
+    titleActions: titleActions
   };
 
   window.CCL.views.providers = {

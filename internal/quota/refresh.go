@@ -814,8 +814,11 @@ type job struct {
 
 // RefreshAll 刷新 provider 的额度（serve 的周期任务用）。
 //
-// refs 是**全部**声明了额度接口的 provider —— 它同时是 Prune 的依据
-// （"provider 配置被删了"才清条目）。
+// refs 是**本轮可刷新的候选**：声明了额度接口的活跃 provider。
+//
+// live 是 **Prune 的依据**（"provider 配置真被删了"才清条目）：通常为
+// refs 的名字 ∪ 已归档 provider 的名字——归档项不在 refs 里（不刷新），
+// 但它的额度条目必须保留。live 为 nil 时退化为只用 refs 的名字。
 //
 // active 决定其中哪些**本轮要刷**：nil = 全部都刷；非 nil 时只有名单里的才刷。
 // **两者必须分开**：不刷 ≠ 不存在。用同一个集合会让"这轮没轮到它"被当成
@@ -847,9 +850,15 @@ type job struct {
 //
 // throttle 是**接口级**请求节流器（跨轮生效，daemon 持有同一个实例）；nil 表示
 // 不做接口级节流。
-func RefreshAll(ctx context.Context, refs []ProviderRef, st *Store, logf func(format string, args ...any), active map[string]bool, freshness time.Duration, throttle *EndpointThrottle) error {
+func RefreshAll(ctx context.Context, refs []ProviderRef, live map[string]bool, st *Store, logf func(format string, args ...any), active map[string]bool, freshness time.Duration, throttle *EndpointThrottle) error {
 	if logf == nil {
 		logf = func(string, ...any) {}
+	}
+	if live == nil {
+		live = make(map[string]bool, len(refs))
+		for _, ref := range refs {
+			live[ref.Name] = true
+		}
 	}
 
 	file, err := st.Load()
@@ -875,15 +884,11 @@ func RefreshAll(ctx context.Context, refs []ProviderRef, st *Store, logf func(fo
 	//
 	// **必须先做完这一遍再谈刷不刷**：活跃判定是**池级**的（池内任一 provider
 	// 活跃 → 整池活跃），所以得先把池的成员关系搞清楚。
-	live := map[string]bool{}            // Prune 的依据：全部 provider
 	providerPool := map[string]string{}  // provider 名 → 额度池
 	poolMembers := map[string][]string{} // 额度池 → 引用它的 provider
 	pools := map[string]poolInfo{}       // 额度池 → 固有属性
 
 	for _, ref := range refs {
-		// live = **全部**枚举到的 provider（Prune 只删"配置真被删了"的）。
-		live[ref.Name] = true
-
 		ad, endpoint, err := ref.Resolve()
 		if err != nil {
 			// 缺凭证：这是**用户能改**的事 → 单独记一行（说清缺哪一项），

@@ -34,7 +34,7 @@ const TOKEN = process.env.TOKEN || '';
 
 /* 破坏性按钮（点下去会真删数据）——"遍历点按钮"那条测试里跳过，
  * 它们各自有专门的用例（要断言结果，不能只是"没报错"）。 */
-const DESTRUCTIVE = /删除|清空|恢复|移到回收站/;
+const DESTRUCTIVE = /删除|清空|恢复|归档|移到回收站/;
 
 let browser;
 let page;
@@ -112,6 +112,18 @@ async function selectProvider(name) {
   const items = await page.$$('#sidebar .side-item');
   for (const it of items) {
     if (((await it.textContent()) || '').trim() === name) {
+      await it.click();
+      return true;
+    }
+  }
+  return false;
+}
+
+/* selectProviderExact 按左栏完整文本精确选中（归档项带 [已归档] 后缀）。 */
+async function selectProviderExact(label) {
+  const items = await page.$$('#sidebar .side-item');
+  for (const it of items) {
+    if (((await it.textContent()) || '').trim() === label) {
       await it.click();
       return true;
     }
@@ -1889,6 +1901,99 @@ test('用量视图：内容区用满视口给的宽度（1440 视口下是 1400p
     '用量视图的内容区不该超过 1400px（实际 ' + w + 'px）');
 
   assertNoErrors('内容区宽度');
+});
+
+/* ------------------------------------------------------------------------ */
+/* 提供商视图的归档 / 恢复（provider-archive change）                       */
+/* ------------------------------------------------------------------------ */
+
+test('提供商视图：归档 / 恢复（[已归档] 后缀、恢复按钮、卡片说明）', async () => {
+  resetErrors();
+  const name = 'e2e-archive-test';
+  const content = '{"env":{"ANTHROPIC_AUTH_TOKEN":"k"}}';
+  const createStatus = await page.evaluate(async ([n, c]) => {
+    const resp = await fetch('/api/providers', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: n, content: c }),
+    });
+    return resp.status;
+  }, [name, content]);
+  assert.equal(createStatus, 200, '造 provider 失败：HTTP ' + createStatus);
+
+  try {
+    await gotoView('providers');
+    await page.waitForTimeout(300);
+    assert.ok(await selectProviderExact(name), '左栏应有 ' + name);
+    await page.waitForTimeout(500);
+
+    /* 活跃项：默认列表含它，按钮顺序是 保存/复制/归档/删除 */
+    let list = await getJSON('/api/providers');
+    assert.ok(list.some((p) => p.name === name && p.archived === false),
+      '默认列表应含活跃 ' + name);
+    const actions0 = await page.$$eval('#view-providers .editor-head button',
+      (els) => els.map((e) => (e.textContent || '').trim()));
+    assert.deepEqual(actions0, ['保存', '复制', '归档', '删除'], '活跃项按钮顺序：' + actions0.join(','));
+
+    /* 点归档（确认框由全局 dialog handler 自动接受） */
+    await click(page.locator('#view-providers .editor-head button:has-text("归档")'), '归档按钮');
+    await page.waitForFunction((n) => {
+      const items = Array.from(document.querySelectorAll('#sidebar .side-item'));
+      return items.some((it) => ((it.textContent || '').trim()) === n + ' [已归档]');
+    }, name, { timeout: 5000 });
+
+    /* 左栏 [已归档] 后缀 */
+    const labels = await page.$$eval('#sidebar .side-item',
+      (els) => els.map((e) => (e.textContent || '').trim()));
+    assert.ok(labels.includes(name + ' [已归档]'), '左栏应有 [已归档] 后缀：' + labels.join(' | '));
+
+    /* 标题行按钮：归档项用「恢复」取代「归档」，紧挨删除之前 */
+    const actions = await page.$$eval('#view-providers .editor-head button',
+      (els) => els.map((e) => (e.textContent || '').trim()));
+    assert.deepEqual(actions, ['保存', '复制', '恢复', '删除'], '归档项按钮顺序：' + actions.join(','));
+
+    /* 页面标题路径显示 archived/ 子目录 */
+    const head = (await page.textContent('#view-providers .page-head')).trim();
+    assert.ok(head.includes('providers/archived/' + name + '.json'),
+      '归档项路径应显示 providers/archived/：' + head);
+
+    /* 额度 / 用量卡显示已归档说明，且不提供刷新按钮 */
+    const quotaText = (await page.textContent('#view-providers .quota-card')).trim();
+    const usageText = (await page.textContent('#view-providers .usage-card')).trim();
+    assert.ok(quotaText.includes('已归档'), '额度卡应说明已归档：' + quotaText);
+    assert.ok(usageText.includes('已归档'), '用量卡应说明已归档：' + usageText);
+    const cardBtns = await page.$$eval(
+      '#view-providers .quota-card button, #view-providers .usage-card button',
+      (els) => els.map((e) => (e.textContent || '').trim()));
+    assert.deepEqual(cardBtns, [], '归档项卡片不应有刷新按钮：' + cardBtns.join(','));
+
+    /* API：默认列表不含归档；include_archived=1 含且 archived=true */
+    list = await getJSON('/api/providers');
+    assert.ok(!list.some((p) => p.name === name), '默认列表不应含归档项 ' + name);
+    const all = await getJSON('/api/providers?include_archived=1');
+    const entry = all.find((p) => p.name === name);
+    assert.ok(entry && entry.archived === true, 'include_archived=1 应含归档项且 archived=true');
+
+    /* 点恢复：无需确认，后缀消失、按钮回到「归档」 */
+    await click(page.locator('#view-providers .editor-head button:has-text("恢复")'), '恢复按钮');
+    await page.waitForFunction((n) => {
+      const items = Array.from(document.querySelectorAll('#sidebar .side-item'));
+      return items.some((it) => ((it.textContent || '').trim()) === n);
+    }, name, { timeout: 5000 });
+    const actions2 = await page.$$eval('#view-providers .editor-head button',
+      (els) => els.map((e) => (e.textContent || '').trim()));
+    assert.deepEqual(actions2, ['保存', '复制', '归档', '删除'], '恢复后按钮顺序：' + actions2.join(','));
+    list = await getJSON('/api/providers');
+    assert.ok(list.some((p) => p.name === name && p.archived === false),
+      '恢复后默认列表应含活跃 ' + name);
+
+    assertNoErrors('归档/恢复');
+  } finally {
+    await fetch(BASE + '/api/providers/' + name + '?token=' + TOKEN, {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+    }).catch(() => {});
+  }
 });
 
 /* ------------------------------------------------------------------------ */

@@ -1142,3 +1142,76 @@ func writeOrder(t *testing.T, dir, name string, order int) {
 		t.Fatal(err)
 	}
 }
+
+// ─── provider-archive：归档项在选择 / 切换 / 校验中按不存在处理 ───
+
+func TestProviderList_ExcludesArchived(t *testing.T) {
+	c, pm, _ := setupCLI(t)
+	pm.CreateWithEnv("old", map[string]any{"ANTHROPIC_AUTH_TOKEN": "sk-old"})
+	if err := pm.Archive("old"); err != nil {
+		t.Fatalf("Archive: %v", err)
+	}
+
+	cap := captureStdout(t)
+	if err := c.Run([]string{"provider", "--list"}); err != nil {
+		t.Fatalf("provider --list error = %v", err)
+	}
+	output := cap()
+	if !strings.Contains(output, "anthropic") {
+		t.Errorf("output should list active anthropic, got:\n%s", output)
+	}
+	if strings.Contains(output, "old") {
+		t.Errorf("output should NOT list archived provider old, got:\n%s", output)
+	}
+}
+
+func TestProviderSwitch_ArchivedNotFound(t *testing.T) {
+	c, pm, sm := setupCLI(t)
+	pm.CreateWithEnv("old", map[string]any{"ANTHROPIC_AUTH_TOKEN": "sk-old"})
+	if err := pm.Archive("old"); err != nil {
+		t.Fatalf("Archive: %v", err)
+	}
+
+	err := c.Run([]string{"provider", "old"})
+	if err == nil {
+		t.Fatal("expected error switching to archived provider")
+	}
+	if !strings.Contains(err.Error(), "不存在") {
+		t.Errorf("error = %v, want 不存在", err)
+	}
+	if got := sm.GetActiveProvider(); got == "old" {
+		t.Errorf("active provider should not become archived old")
+	}
+}
+
+func TestProviderValidate_ArchivedNotFound(t *testing.T) {
+	c, pm, _ := setupCLI(t)
+	pm.CreateWithEnv("old", map[string]any{"ANTHROPIC_AUTH_TOKEN": "sk-old"})
+	if err := pm.Archive("old"); err != nil {
+		t.Fatalf("Archive: %v", err)
+	}
+
+	err := c.Run([]string{"provider", "validate", "old"})
+	if err == nil {
+		t.Fatal("expected error validating archived provider")
+	}
+	if !strings.Contains(err.Error(), "不存在") {
+		t.Errorf("error = %v, want 不存在", err)
+	}
+}
+
+func TestProviderNew_ArchivedNameRejectedBeforePrompts(t *testing.T) {
+	c, pm, _ := setupCLI(t)
+	pm.CreateWithEnv("old", map[string]any{"ANTHROPIC_AUTH_TOKEN": "sk-old"})
+	if err := pm.Archive("old"); err != nil {
+		t.Fatalf("Archive: %v", err)
+	}
+	// 不应读取任何 stdin 提示：重名在提问之前就报错
+	err := c.Run([]string{"provider", "--new", "old", "--type", "deepseek"})
+	if err == nil {
+		t.Fatal("expected error for archived name")
+	}
+	if !strings.Contains(err.Error(), "归档") {
+		t.Errorf("error = %v, want mention of archive", err)
+	}
+}

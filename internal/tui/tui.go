@@ -376,7 +376,7 @@ func (m model) renderRememberView(sb *strings.Builder) {
 // currentWd：用于显示的 cwd 路径（提示文字 "记住当前目录 (<wd>)"）。
 func Run(providers []provider.Info, preSelectedProvider, defaultMode, existingBinding, currentWd string) (*Result, error) {
 	if len(providers) == 0 {
-		return nil, fmt.Errorf("暂无提供商配置，请在 ~/.cc-launcher/providers/ 下添加 JSON 文件")
+		return nil, fmt.Errorf("暂无可用提供商配置（已归档的提供商不在选择列表中），请在 ~/.cc-launcher/providers/ 下添加 JSON 文件")
 	}
 	if defaultMode == "" {
 		defaultMode = "manual"

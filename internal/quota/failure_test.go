@@ -138,7 +138,7 @@ func TestRefreshAll_RecordsFailureReason(t *testing.T) {
 	st := NewStore(t.TempDir())
 
 	// 第 1 轮：成功 → 有额度数据
-	if err := RefreshAll(context.Background(), refs, st, nil, nil, 0, nil); err != nil {
+	if err := RefreshAll(context.Background(), refs, nil, st, nil, nil, 0, nil); err != nil {
 		t.Fatal(err)
 	}
 	f, err := st.Load()
@@ -159,7 +159,7 @@ func TestRefreshAll_RecordsFailureReason(t *testing.T) {
 	// 第 2 轮：失败 → 旧数据保留 + 原因记上
 	fail.Store(true)
 	expireEntry(t, st, "p1")
-	if err := RefreshAll(context.Background(), refs, st, nil, nil, 0, nil); err != nil {
+	if err := RefreshAll(context.Background(), refs, nil, st, nil, nil, 0, nil); err != nil {
 		t.Fatal(err)
 	}
 	f, err = st.Load()
@@ -183,7 +183,7 @@ func TestRefreshAll_RecordsFailureReason(t *testing.T) {
 	// 第 3 轮：又成功 → 原因清掉
 	fail.Store(false)
 	expireEntry(t, st, "p1")
-	if err := RefreshAll(context.Background(), refs, st, nil, nil, 0, nil); err != nil {
+	if err := RefreshAll(context.Background(), refs, nil, st, nil, nil, 0, nil); err != nil {
 		t.Fatal(err)
 	}
 	f, err = st.Load()
@@ -214,7 +214,7 @@ func TestRefreshAll_FailureReasonWithoutQuotaData(t *testing.T) {
 		APIKey: "sk-1",
 	}}
 	st := NewStore(t.TempDir())
-	if err := RefreshAll(context.Background(), refs, st, nil, nil, 0, nil); err != nil {
+	if err := RefreshAll(context.Background(), refs, nil, st, nil, nil, 0, nil); err != nil {
 		t.Fatal(err)
 	}
 	f, err := st.Load()
@@ -252,7 +252,7 @@ func TestRefreshAll_FailureReasonHasNoSecretMaterial(t *testing.T) {
 		APIKey: secret,
 	}}
 	st := NewStore(t.TempDir())
-	if err := RefreshAll(context.Background(), refs, st, nil, nil, 0, nil); err != nil {
+	if err := RefreshAll(context.Background(), refs, nil, st, nil, nil, 0, nil); err != nil {
 		t.Fatal(err)
 	}
 	f, err := st.Load()
@@ -290,7 +290,7 @@ func TestRefreshAll_FailureReasonIsTruncated(t *testing.T) {
 		APIKey: "sk-1",
 	}}
 	st := NewStore(t.TempDir())
-	if err := RefreshAll(context.Background(), refs, st, nil, nil, 0, nil); err != nil {
+	if err := RefreshAll(context.Background(), refs, nil, st, nil, nil, 0, nil); err != nil {
 		t.Fatal(err)
 	}
 	f, err := st.Load()
@@ -318,7 +318,7 @@ func TestRefreshAll_FailureReasonIsSingleLine(t *testing.T) {
 		APIKey: "sk-1",
 	}}
 	st := NewStore(t.TempDir())
-	if err := RefreshAll(context.Background(), refs, st, nil, nil, 0, nil); err != nil {
+	if err := RefreshAll(context.Background(), refs, nil, st, nil, nil, 0, nil); err != nil {
 		t.Fatal(err)
 	}
 	f, err := st.Load()

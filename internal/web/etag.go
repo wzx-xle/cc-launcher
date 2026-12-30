@@ -21,6 +21,23 @@ func etagOf(data []byte) string {
 	return hex.EncodeToString(sum[:8])
 }
 
+// providerETag 计算 provider 配置的实体标签：内容 + 所在位置（活跃 / 归档）。
+//
+// **位置必须进 ETag**：provider 被归档 / 恢复后内容字节不变，如果 ETag 只
+// 看内容，客户端拿着归档前读到的 tag 来保存会命中归档后的文件（静默写进
+// 另一个位置）——spec 要求此时返回 409。把位置编进哈希后，旧 tag 自然失配，
+// 客户端重新加载即可拿到新位置的 tag。
+func providerETag(data []byte, archived bool) string {
+	prefix := []byte("active\x00")
+	if archived {
+		prefix = []byte("archived\x00")
+	}
+	buf := make([]byte, 0, len(prefix)+len(data))
+	buf = append(buf, prefix...)
+	buf = append(buf, data...)
+	return etagOf(buf)
+}
+
 // etagMatches 判断客户端带来的 If-Match 是否匹配当前内容。
 //
 // 比较忽略引号：HTTP 的 etag 语法允许带引号（"abc"），浏览器 fetch 的

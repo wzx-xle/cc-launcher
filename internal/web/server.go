@@ -142,12 +142,14 @@ func (s *Server) now() time.Time {
 //
 // 控制台的其余接口（provider / Claude 配置 / 额度）：
 //
-//	GET    /api/providers                     列出 provider
+//	GET    /api/providers                     列出 provider（?include_archived=1 含归档）
 //	GET    /api/providers/{name}              读 provider 原文 + etag
 //	PUT    /api/providers/{name}              覆盖 provider（乐观锁）
 //	POST   /api/providers                     新建 provider
 //	POST   /api/providers/{name}/copy         复制 provider
 //	DELETE /api/providers/{name}              删除 provider
+//	POST   /api/providers/{name}/archive      归档 provider（移入 archived/）
+//	POST   /api/providers/{name}/restore      恢复归档 provider
 //	GET    /api/providers/{name}/quota        读额度（零网络）
 //	POST   /api/providers/{name}/quota/refresh 手动刷新额度（联网）
 //	GET    /api/providers/{name}/usage        读用量摘要（零网络）
@@ -182,6 +184,8 @@ func (s *Server) Mount(mux *http.ServeMux) {
 	mux.Handle("POST /api/providers", s.protect(writeGuard(http.HandlerFunc(s.handleAPIProviderCreate)), true))
 	mux.Handle("POST /api/providers/{name}/copy", s.protect(writeGuard(http.HandlerFunc(s.handleAPIProviderCopy)), true))
 	mux.Handle("DELETE /api/providers/{name}", s.protect(writeGuard(http.HandlerFunc(s.handleAPIProviderDelete)), true))
+	mux.Handle("POST /api/providers/{name}/archive", s.protect(writeGuard(http.HandlerFunc(s.handleAPIProviderArchive)), true))
+	mux.Handle("POST /api/providers/{name}/restore", s.protect(writeGuard(http.HandlerFunc(s.handleAPIProviderRestore)), true))
 	mux.Handle("GET /api/providers/{name}/quota", s.protect(http.HandlerFunc(s.handleAPIProviderQuota), true))
 	mux.Handle("POST /api/providers/{name}/quota/refresh", s.protect(writeGuard(http.HandlerFunc(s.handleAPIProviderQuotaRefresh)), true))
 	mux.Handle("GET /api/providers/{name}/usage", s.protect(http.HandlerFunc(s.handleAPIProviderUsage), true))

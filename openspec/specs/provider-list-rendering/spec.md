@@ -2,7 +2,9 @@
 
 ## Purpose
 TBD - created by archiving change provider-list-display-improvements. Update Purpose after archive.
+
 ## Requirements
+
 ### Requirement: Provider config supports optional note and order fields
 The provider configuration file (`~/.cc-launcher/providers/<name>.json`) MUST support two optional top-level fields alongside `env`:
 - `note` (string): a one-line human-readable description, displayed in the TUI list next to the provider name.
@@ -27,7 +29,9 @@ When `note` or `order` is absent, the field defaults to `note = ""` and `order =
 - **THEN** `<name>`'s `Info.Error` is non-empty, but `<other>`'s `Info.Error = ""` and `<other>`'s `Note` / `Order` are still parsed correctly
 
 ### Requirement: Manager.List() returns providers sorted by Order then Name
-`Manager.List()` MUST return entries sorted by `(Order asc, Name asc)` using a stable sort. Entries where `Error != ""` MUST be included in the result (one bad provider MUST NOT hide others) and MUST be sorted by the same rule.
+`Manager.List()` MUST return the active (non-archived) providers sorted by `(Order asc, Name asc)` using a stable sort. Entries where `Error != ""` MUST be included in the result (one bad provider MUST NOT hide others) and MUST be sorted by the same rule. Archived providers, stored under `~/.cc-launcher/providers/archived/`, MUST NOT be returned by `Manager.List()`.
+
+`Manager.ListAll()` MUST return both active and archived providers, each entry carrying an `Archived` flag. Active entries MUST come before archived entries, and each group MUST be sorted by the same `(Order asc, Name asc)` rule. Archived entries MUST carry the same metadata as active entries (`Note`, `Order`, `Error`, validation errors, quota / credential flags). When the same name exists in both the active directory and the archive, `ListAll()` MUST report the active entry only.
 
 #### Scenario: Three providers with distinct order
 - **WHEN** `~/.cc-launcher/providers/` contains `alpha.json` (order=20), `bravo.json` (order=5), `charlie.json` (order=10), all with valid `env` blocks
@@ -44,6 +48,22 @@ When `note` or `order` is absent, the field defaults to `note = ""` and `order =
 #### Scenario: Errored providers are included and sorted normally
 - **WHEN** `bravo.json` has invalid JSON and `alpha.json` has valid `order = 0` (default; no `order` field)
 - **THEN** `Manager.List()` returns `alpha` first, then `bravo` (with `Error` populated); neither entry is silently dropped. The order between them falls back to `Name` ascending (both have `Order = 0`).
+
+#### Scenario: archived providers are excluded from Manager.List()
+- **WHEN** `~/.cc-launcher/providers/archived/` contains `old.json` and the providers directory contains `alpha.json`
+- **THEN** `Manager.List()` returns only `alpha`, and `Manager.ListAll()` returns `alpha` (not archived) followed by `old` (archived)
+
+#### Scenario: archived entries come after active entries
+- **WHEN** active `zeta` has `order = 100` and archived `alpha` has `order = 0`
+- **THEN** `Manager.ListAll()` returns `zeta` before `alpha`, because active entries precede archived entries
+
+#### Scenario: archived entries carry their metadata
+- **WHEN** an archived provider has a `note`, an `order`, or invalid JSON
+- **THEN** its `Manager.ListAll()` entry carries that note, order or error the same way an active entry would
+
+#### Scenario: an active entry shadows a same-named archived entry
+- **WHEN** both `providers/foo.json` and `providers/archived/foo.json` exist
+- **THEN** `Manager.ListAll()` returns only the active `foo` entry, with `Archived = false`
 
 ### Requirement: TUI pre-selected provider is marked with a dim asterisk
 In the TUI provider list, the entry that matches the resolved pre-selection (cwd binding or active provider) MUST be rendered with a dim-styled `[*]` marker in the leading two-character slot. Non-selected entries MUST be rendered with `[ ]`. The pre-selected marker uses `dimStyle` (grey); the cursor row continues to be rendered with `cursorStyle` (highlight) and the `[*]` / `[ ]` distinction remains visible (cursor highlights the entire line; the pre-selected `[*]` is visible in the leading slot when the pre-selected entry is not the cursor).
@@ -161,4 +181,3 @@ The syntax highlighting of the editor MUST recognize a comment as a comment, so 
 #### Scenario: a quotation mark inside a comment does not break the highlighting
 - **WHEN** a comment contains a quotation mark
 - **THEN** the text after the comment is highlighted as it would be without the comment
-

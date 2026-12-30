@@ -26,19 +26,36 @@ func providerPath(providersDir, name string) (string, bool) {
 		return "", false
 	}
 	path := filepath.Join(providersDir, name+".json")
-
-	absDir, err := filepath.Abs(providersDir)
-	if err != nil {
-		return "", false
-	}
-	absPath, err := filepath.Abs(path)
-	if err != nil {
-		return "", false
-	}
-	if !strings.HasPrefix(absPath, absDir+string(os.PathSeparator)) {
+	if !pathInsideDir(path, providersDir) {
 		return "", false
 	}
 	return path, true
+}
+
+// archivedProviderPath 把 provider 名解析成 providers/archived/ 目录内的路径。
+func archivedProviderPath(providersDir, name string) (string, bool) {
+	if providersDir == "" || !validProviderName(name) {
+		return "", false
+	}
+	dir := filepath.Join(providersDir, "archived")
+	path := filepath.Join(dir, name+".json")
+	if !pathInsideDir(path, dir) {
+		return "", false
+	}
+	return path, true
+}
+
+// pathInsideDir 复核 path 落在 dir 之内（Abs + 前缀 + 分隔符）。
+func pathInsideDir(path, dir string) bool {
+	absDir, err := filepath.Abs(dir)
+	if err != nil {
+		return false
+	}
+	absPath, err := filepath.Abs(path)
+	if err != nil {
+		return false
+	}
+	return strings.HasPrefix(absPath, absDir+string(os.PathSeparator))
 }
 
 // Claude 配置文件的标识（URL 路径里的 {id}）。
