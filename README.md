@@ -63,10 +63,9 @@ manifest 的 `version` 与 GitHub Release 的 tag 一一对应（如 `0.22.1` �
 **只提供 windows/amd64**（没有 arm64 构建）—— ARM 版 Windows 走
 Windows 11 自带的 x64 模拟层。
 
-**卸载前会自动停掉 OTel daemon**：manifest 里的 `pre_uninstall` 钩子会先跑
-`ccl serve --stop`，再杀掉还占着应用目录的进程。没有它的话，daemon 仍开着
-`cc-launcher.exe` → 应用目录被锁 → 卸载不干净（文件残留、`scoop uninstall`
-报错）。
+**更新 / 卸载前请先停掉 OTel daemon**：`ccl serve --stop`。之前 manifest 里的
+`pre_uninstall` 钩子已移除（scoop 在 `update` 时也会触发它，时机不对）；daemon
+还开着 `cc-launcher.exe` 时应用目录会被锁，`scoop update` / `uninstall` 可能报错。
 
 **不想用 scoop** 也可以直接从
 [Releases](https://github.com/wzx-xle/cc-launcher/releases) 下载

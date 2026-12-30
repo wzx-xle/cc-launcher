@@ -76,13 +76,13 @@ Therefore the new flow fetches the release zip SHA256 from **GitHub release body
      ```
 
 2. **写 `/tmp/scoop-bucket/bucket/cc-launcher.json`** —— **直接用步骤 1 的输出覆盖**（脚本输出
-   就是完整 manifest，`pre_uninstall` 钩子已经在里面）：
+   就是完整 manifest）：
 
    ```bash
    cp /tmp/cc-launcher-manifest.json /tmp/scoop-bucket/bucket/cc-launcher.json
    ```
 
-   **只在需要手改时才照下面的格式写**（脚本输出已含 `pre_uninstall`，**手写时必须保留它**）：
+   **只在需要手改时才照下面的格式写**：
 
    ```json
    {
@@ -96,14 +96,7 @@ Therefore the new flow fetches the release zip SHA256 from **GitHub release body
                "hash": "<sha256 from step 1>",
                "bin": ["ccl.cmd"]
            }
-       },
-       "pre_uninstall": [
-           "Write-Host '[cc-launcher] scoop uninstall hook: stopping processes that hold the app directory'",
-           "try { ccl serve --stop } catch { }",
-           "$d = $null; try { $d = (appdir 'cc-launcher') } catch { }",
-           "if ($d) { Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -like \"$d*\" } | Stop-Process -Force -ErrorAction SilentlyContinue }",
-           "Start-Sleep -Milliseconds 500"
-       ]
+       }
    }
    ```
 
@@ -111,9 +104,8 @@ Therefore the new flow fetches the release zip SHA256 from **GitHub release body
 
    **Do NOT use the local zip's SHA256** — local build hash ≠ GitHub release asset hash (see top of doc). The `hash` field MUST come from step 1's fetched value.
 
-   **Do NOT drop `pre_uninstall`** — 它是 scoop 卸载时停掉 daemon 的钩子（漏了 → 卸载后
-   daemon 还占着 app 目录，Windows 上文件被锁、卸载不干净）。2026-11-06 补上的，见
-   memory `scoop-bucket-manifest-pre-uninstall`。
+   **Do NOT add `pre_uninstall`** — scoop 在 update 时也会触发它，时机不对（会在更新时停掉
+   正在用的 daemon）。2026-12-30 已从 manifest 与两个生成脚本中移除。
 
 3. **Commit and push to wzx-xle/scoop-bucket**:
 
@@ -171,9 +163,6 @@ Therefore the new flow fetches the release zip SHA256 from **GitHub release body
   direct https connection times out (60s). Changing/unsetting them makes `git push` go over a
   direct connection and hang. **Leave the global config alone**; use an `https://github.com/...`
   remote URL (2026-11-27 实测：clone + push 成功，全局配置零改动).
-- **Hand-writing the manifest and dropping `pre_uninstall`** — that hook stops the daemon during
-  `scoop uninstall`; without it the app directory stays locked on Windows. Copy the script's output
-  wholesale instead of retyping the JSON.
 - **Pushing bucket to a non-GitHub remote** — bucket repo lives on GitHub only (`wzx-xle/scoop-bucket`); `git.wxyz.ren` mirror is for the cc-launcher source only and does not host the bucket. Verify the bucket repo's remote URL before `git push`.
 - **Using `gh` on Windows** — the `gh` CLI has no official Windows build (Windows users install it via scoop/chocolatey). `bin/bump-scoop.ps1` deliberately uses only PowerShell built-ins (`Invoke-RestMethod`); set `GITHUB_TOKEN` for the higher API rate limit.
 - **Redirecting the script's stdout into the bucket file without checking it starts with `{`** — both scripts now emit pure JSON on stdout, but older `build.sh` versions printed build logs there too.

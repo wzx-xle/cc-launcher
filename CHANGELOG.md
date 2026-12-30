@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fix
+- **去掉 scoop manifest 的 `pre_uninstall` 钩子**：scoop 在 update 时也会触发它，时机不对（会在更新时停掉 daemon / 输出 hook 提示）；`build.sh bump-scoop` 与 `bin/bump-scoop.ps1` 不再生成该字段，bucket manifest 同步移除，README 改为提示更新 / 卸载前手动 `ccl serve --stop`
+
 ## [1.1.0] - 2026-12-30 — 提供商归档功能
 
 ### Features
